@@ -1,4 +1,9 @@
-# First-generation tests
+# Older versions
+
+- `dx12/`: the DirectX 12 version of the current tests, replaced by Vulkan. Same safety rules, and it shares the lock file with the main launcher. Example: `dx12\run.ps1 -Mode peak -Seconds 60`. Needs `dxcompiler.dll` and `dxil.dll`, by default taken from Steam.
+- Everything else here is the first generation, described below.
+
+## First-generation tests
 
 The original benchmark suite, kept for reference. **Use `run.ps1` in the main folder instead.** These have no lock, no game check and no time limit.
 

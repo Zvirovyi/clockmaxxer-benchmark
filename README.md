@@ -1,101 +1,112 @@
 # clockmaxxer-benchmark
 
-DirectX 12 stress tests for AMD Radeon cards on Windows. They push the GPU core clock as high as it will go, hit it with sudden real workloads at that clock, and report driver hangs, stalls and silent calculation errors.
+Vulkan stress tests for AMD Radeon cards. They push the GPU core clock as high as it will go, hit it with sudden real workloads at that clock, and report driver hangs, stalls and silent calculation errors.
 
-Built and tested on one Radeon RX 9070 XT. It started as a hunt for a driver timeout (`0x141`) seen in games.
+Built and tested on one Radeon RX 9070 XT under Windows 11. It started as a hunt for a driver timeout (`0x141`) seen in games.
 
 > **This can hang the graphics driver or restart the PC.** Close games and save your work first. Clean runs do not prove that an overclock is stable in games.
 
 ## Quick start
 
+Windows:
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\run.ps1 -Mode peak -Seconds 60
-powershell -ExecutionPolicy Bypass -File .\run.ps1 -Main clockmax -Seconds 60
+powershell -ExecutionPolicy Bypass -File .\run.ps1 -Test peak -Seconds 60
 ```
 
-There is nothing to build. The C# source is compiled in memory by Windows PowerShell each time, and no `.exe` is created. Reports, frame times and sensor logs go to `logs\`.
+Linux (**not tried yet**, see [below](#linux)):
+
+```sh
+pwsh ./run.ps1 -Test peak -Seconds 60
+```
+
+There is nothing to build. PowerShell compiles the C# source in memory each time, and no `.exe` is created. The compiled shaders are in the repository. Reports, frame times and sensor logs go to `logs`.
 
 ### Requirements
 
-- Windows 11 with Windows PowerShell 5.1
-- An AMD Radeon card with ray tracing. Clock, voltage and power readings use AMD's `atiadlxx.dll`, which comes with the driver
-- `dxcompiler.dll` and `dxil.dll`. By default they are loaded from Steam (`C:\Program Files (x86)\Steam\bin\cef\cef.win64`). To use another copy, set `CLOCKMAXXER_DXC_DIR` to its folder
-- For `-DebugLayer`: the Windows optional feature "Graphics Tools"
+- A graphics card and driver with Vulkan 1.3. `quick`, `game`, `ue`, `edge` and `peak` also need ray tracing, and `raster` needs mesh shaders
+- Windows 11 with Windows PowerShell 5.1, or Linux with PowerShell 7
+- An AMD card for clock, voltage and power readings
 
 ## Tests
 
-Main modes, used as `-Mode <name>`:
+Pick one with `-Test <name>`. Add others next to it with `-SideLoad "a,b"`.
 
-| Mode | What it does |
+| Test | What it does |
 |---|---|
 | `peak` | Holds the highest clock at low power, then hits it with full 4K frames and explosions |
 | `ue` | A UE5-style 4K frame: indirect draws, 64-bit atomics, ray-traced GI, async post-processing, texture streaming |
 | `edge` | The same frame held at set power levels from 290 W down to 200 W |
 | `quick`, `game` | Boost and idle slams; `game` adds shader-compile and video memory bursts |
-| `video` | 4K hardware video encode and decode only |
-
-Loads in `loads\`. Run one alone with `-Main <name>`, or several next to a mode with `-SideLoad "a,b"`:
-
-| Load | What it does |
-|---|---|
+| `peakclock` | The smallest one: a tiny job holds the clock, full-GPU bursts land on it |
 | `clockmax` | Rapid load bursts at maximum clock, with result checks |
 | `clockhunt`, `coldpeak` | Compare tiny workloads to find the highest clock |
-| `dutyhunt` | Compares job length and idle gaps. Also times fixed jobs, which shows whether a higher clock is real |
+| `dutyhunt` | Compares job length and idle gaps |
 | `siege` | A 4K, 240 fps load with many small draws. Its AltTab phase pauses on purpose |
 | `siegeclock` | The same at maximum clock |
 | `raster` | 4x MSAA, stencil, 64 pipelines per frame, mesh shaders |
-| `vram` | Video memory eviction and streaming. Keeps at least 1 GB free |
+| `vram` | Fills, frees and streams video memory. Keeps at least 1 GB free |
 | `framegen` | Optical flow, interpolated frames and a separate present thread |
-| `capture` | Records the main screen with the hardware encoder |
-
-**Privacy:** `capture` records whatever is on your main screen to a temporary file in `logs\`. The file is deleted when it closes and is never sent anywhere.
 
 ### Options
 
 | Option | Effect |
 |---|---|
 | `-Seconds <n>` | Length, 180 at most |
-| `-Video` | Adds video encode and decode |
-| `-SecondScreen` | Plays a video in Microsoft Edge on the second monitor, using a temporary profile |
-| `-Companion` | Adds a second process that competes for the GPU |
-| `-DebugLayer` | Checks that the test itself is valid D3D12. Not a stress result |
-| `-InjectFault` | Self-test: must end with exit code 3 (`quick`, `game`, `ue`, `edge`, `peak`) |
-| `-CheckOnly` | Lists GPU hangs Windows recorded in the last 24 hours |
+| `-DebugLayer` | Checks that the test itself is valid Vulkan. Not a stress result |
+| `-InjectFault` | Self-test: must end with exit code 3 (`quick`, `game`) |
+| `-CheckOnly` | Lists GPU hangs the system recorded in the last 24 hours |
+| `-List` | Lists the tests |
+| `-Video` | Windows: adds hardware video encode and decode |
+| `-Capture` | Windows: records the main screen with the hardware encoder |
+| `-SecondScreen` | Windows: plays a video in Microsoft Edge on the second monitor, using a temporary profile |
+
+**Privacy:** `-Capture` records whatever is on your main screen to a temporary file in `logs`. The file is deleted when it closes and is never sent anywhere.
+
+`-DebugLayer` needs the Khronos validation layer. On Windows it uses the copy that comes with Steam. On Linux, install your distribution's validation layer package.
 
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | No failure seen |
-| 1 | Error in the test |
-| 2 | Device removed: a real hang |
+| 1 | Error in the test, or it could not run |
+| 2 | Device lost: a real hang |
 | 3 | Calculation errors |
-| 4 | Stall without device removal |
-| 5 | Invalid test (debug layer errors) |
-| 6 | Windows recorded a hang |
+| 4 | Stall without device loss |
+| 5 | Invalid test (validation errors) |
+| 6 | The system recorded a hang |
 
 ## Safety rules built in
 
 - One GPU test at a time, enforced with a lock file.
 - No test runs longer than 3 minutes.
 - It will not start while Rainbow Six Siege, Stalker 2 or Stellar Blade is running. Other games are not detected.
-- It never changes driver, clock or Windows settings. Set offsets yourself in AMD Software.
+- It never changes driver, clock or system settings. Set offsets yourself.
+
+## Linux
+
+The Linux parts are written but **have never been run**: the X11 window (xcb), the `amdgpu` sensor readings and the hang check in the kernel log. Expect to fix something on the first try. Start with `pwsh vulkan/selftest.ps1`. It needs `libvulkan.so.1` and `libxcb.so.1`. Reading the kernel log may need extra rights.
 
 ## Known limits
 
-- The `ue`, `edge` and `peak` modes check fixed test calculations, not the rendered image.
+- `ue`, `edge` and `peak` check fixed test calculations, not the rendered image.
 - Sensor readings cannot show true voltage droop.
-- GPU-based validation has not been used.
-- Only the launcher options listed above are supported. Starting scripts in `src\` or `loads\` directly skips the safety checks.
+- GPU-assisted validation has not been used.
+- `raster` runs about a third fewer frames than its DirectX version, mostly because the driver takes longer over mesh shaders in Vulkan.
+- Starting scripts in `vulkan` or `windows` directly skips the safety checks.
 
 ## Layout
 
-| Folder | Contents |
+| Path | Contents |
 |---|---|
 | `run.ps1` | Launcher |
-| `src\` | Engine, main modes and video load |
-| `loads\` | Loads that run alone or next to a mode |
-| `docs\` | [Results](docs/RESULTS.md) |
-| `legacy\` | First-generation tests, kept for reference. Not maintained and without the safety rules |
+| `vulkan/` | Engine (`VkCore.cs`), test host and sensors (`VkHost.cs`), test list (`tests.ps1`) |
+| `vulkan/tests/` | One file per test |
+| `vulkan/shaders/` | Shader source, with the compiled files in `bin`. After changing one, run `vulkan/build-shaders.ps1`, which needs [Microsoft's DXC](https://github.com/microsoft/DirectXShaderCompiler/releases) |
+| `windows/` | Video, screen capture and second-monitor extras |
+| `docs/` | [Results](docs/RESULTS.md) |
+| `legacy/dx12/` | The DirectX 12 version that produced the first results. It still runs: `legacy\dx12\run.ps1` |
+| `legacy/` | First-generation tests, kept for reference |
 
 This project is not affiliated with AMD, Ubisoft, GSC Game World or Epic Games.

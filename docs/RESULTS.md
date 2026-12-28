@@ -36,3 +36,26 @@ Highest reading from `peak` and `clockmax`, 60 seconds each:
 **No valid test here has caused a driver timeout.** That includes HAGS on and off, brief power readings up to 582 W, about 1 TB of video memory traffic in a minute, and all loads running together. The one hang came from a first-generation test with a known bug, a ray tracing structure overwritten while in use.
 
 Three real hangs in Rainbow Six Siege were confirmed from Windows kernel dumps on this card with Adrenalin 26.12.1. They came 8 to 9 minutes after launch, and Windows had to reset one GPU engine each time. The dumps do not show which engine or shader was responsible. The hangs have not been seen since a reboot, at about the time HAGS was turned on. That link is not proven.
+
+## Vulkan compared with DirectX 12
+
+All results above came from the DirectX 12 version. On 28 December 2026 every test was ported to Vulkan and run once in both, 30 seconds each at stock settings. No run had a hang or a wrong value.
+
+| Test | DirectX 12 | Vulkan |
+|---|---|---|
+| `clockmax`, highest clock | 3331 MHz | 3331 MHz |
+| `clockhunt`, highest clock | 3330 MHz | 3332 MHz |
+| `coldpeak`, highest clock | 3333 MHz | 3333 MHz |
+| `dutyhunt`, highest clock | 3337 MHz | 3335 MHz |
+| `peak`, highest power reading | 478 W | 541 W |
+| `ue`, highest power reading | 501 W | 533 W |
+| `siege`, Round phase | 240 fps, 2.8 ms GPU | 240 fps, 3.0 ms GPU |
+| `siegeclock`, average clock before a flash | 3299 MHz | 3261 MHz |
+| `raster` | 1918 fps | 1281 fps |
+| `vram`, streamed per second | 16 GB | 14 GB |
+| `framegen` | 99.9 fps | 99.8 fps |
+
+- The `raster` and `vram` figures for Vulkan are from later 20 and 15 second runs, after changes to both tests.
+- **The peak clock is the same**, which fits a limit set by the card and not by the programming interface.
+- In `raster`, the mesh shader pass takes 0.22 ms per frame in Vulkan and 0.12 ms in DirectX 12, even with every pixel rejected.
+- `vram` works differently: Vulkan has no call to evict memory, so blocks are really freed and allocated again.
