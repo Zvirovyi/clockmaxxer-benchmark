@@ -1,0 +1,22 @@
+# Test output
+logs/
+*.csv
+*_report.txt
+*.mp4
+GPU.LOCK
+
+# Crash dumps can contain fragments of memory: never commit them
+*.dmp
+*.dxdmp
+symbols/
+
+# Builds and editor files
+*.exe
+*.dll
+*.pdb
+.vs/
+.vscode/
+.idea/
+.claude/
+Thumbs.db
+Desktop.ini
