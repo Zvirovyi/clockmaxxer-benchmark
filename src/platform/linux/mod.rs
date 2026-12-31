@@ -1,7 +1,7 @@
 mod wayland;
 mod x11;
 
-use super::{GAMES, Hangs, LocalTime, Reading};
+use super::{GAMES, Hangs, Input, LocalTime, Reading};
 use crate::error::Result;
 use ash::{khr, vk};
 use std::ffi::CStr;
@@ -60,14 +60,11 @@ impl Window {
             Window::X11(w) => w.create_surface(entry, instance),
         }
     }
-    /// Call regularly. False = the user closed the window.
-    pub fn pump(&self) -> bool {
+    /// Call regularly.
+    pub fn pump(&self) -> Input {
         match self {
             Window::Wayland(w) => w.pump(),
-            Window::X11(w) => {
-                w.pump();
-                true
-            }
+            Window::X11(w) => w.pump(),
         }
     }
 }
@@ -238,6 +235,16 @@ pub fn local_time() -> LocalTime {
         minute: t.tm_min,
         second: t.tm_sec,
     }
+}
+
+/// Different after every start of the system.
+pub fn boot_id() -> Option<String> {
+    text(Path::new("/proc/sys/kernel/random/boot_id"))
+}
+
+/// Makes the disk store the names of new files.
+pub fn sync_folder(folder: &Path) {
+    let _ = fs::File::open(folder).and_then(|f| f.sync_all());
 }
 
 /// System memory that programs can still use.

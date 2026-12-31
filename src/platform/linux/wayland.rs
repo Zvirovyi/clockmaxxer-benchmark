@@ -1,11 +1,14 @@
 //! Native Wayland window. Presenting is up to the Vulkan driver; this only creates the surface and answers the compositor.
 use crate::error::{At, Result};
+use crate::platform::Input;
 use ash::{khr, vk};
 use std::os::fd::AsRawFd;
 use std::sync::Mutex;
 use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
-use wayland_client::protocol::{wl_compositor::WlCompositor, wl_output, wl_registry::WlRegistry, wl_surface::WlSurface};
+use wayland_client::protocol::{
+    wl_compositor::WlCompositor, wl_keyboard, wl_output, wl_registry::WlRegistry, wl_seat, wl_surface::WlSurface,
+};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
@@ -17,6 +20,8 @@ struct State {
     logical: (i32, i32),
     configured: bool,
     closed: bool,
+    escape: bool,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
 }
 #[derive(Clone, Default)]
 struct Output {
@@ -55,6 +60,7 @@ impl Window {
         let compositor: WlCompositor = globals.bind(&qh, 1..=4, ())?;
         let shell: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=1, ())?;
         let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+        let _seat: Option<wl_seat::WlSeat> = globals.bind(&qh, 1..=1, ()).ok(); // for Esc
         let mut outputs = Vec::new();
         for g in globals.contents().clone_list().iter().filter(|g| g.interface == wl_output::WlOutput::interface().name) {
             outputs.push(globals.registry().bind::<wl_output::WlOutput, _, _>(g.name, 1, &qh, outputs.len()));
@@ -100,14 +106,19 @@ impl Window {
         unsafe { khr::wayland_surface::Instance::new(entry, instance).create_wayland_surface(&info, None) }
             .at("vkCreateWaylandSurfaceKHR")
     }
-    /// Never blocks. False = the user closed the window, or the connection is gone.
-    pub fn pump(&self) -> bool {
+    /// Never blocks.
+    pub fn pump(&self) -> Input {
         let mut events = self.events.lock().unwrap();
         let (queue, state) = &mut *events;
         let ok = queue.dispatch_pending(state).is_ok() && self.receive(queue) && queue.dispatch_pending(state).is_ok();
         // A full socket is not an error; the rest is sent next time.
         let sent = !matches!(queue.flush(), Err(WaylandError::Protocol(_)));
-        ok && sent && !state.closed
+        match (ok && sent, state.closed, state.escape) {
+            (false, ..) => Input::Lost,
+            (_, true, _) => Input::Closed,
+            (.., true) => Input::Escape,
+            _ => Input::Nothing,
+        }
     }
     fn receive(&self, queue: &EventQueue<State>) -> bool {
         // None = events are already waiting.
@@ -162,6 +173,32 @@ impl Dispatch<wl_output::WlOutput, usize> for State {
                 o.turned = matches!(t, T::_90 | T::_270 | T::Flipped90 | T::Flipped270);
             }
             _ => {}
+        }
+    }
+}
+impl Dispatch<wl_seat::WlSeat, ()> for State {
+    fn event(s: &mut Self, seat: &wl_seat::WlSeat, event: wl_seat::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
+        if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(c) } = event
+            && c.contains(wl_seat::Capability::Keyboard)
+            && s.keyboard.is_none()
+        {
+            s.keyboard = Some(seat.get_keyboard(qh, ()));
+        }
+    }
+}
+/// The compositor only sends keys while this window has the keyboard.
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
+    fn event(
+        s: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        const ESCAPE: u32 = 1; // KEY_ESC of Linux, whatever the layout
+        if let wl_keyboard::Event::Key { key: ESCAPE, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } = event {
+            s.escape = true;
         }
     }
 }

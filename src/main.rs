@@ -7,6 +7,7 @@ mod host;
 mod launcher;
 mod meter;
 mod platform;
+mod record;
 mod rng;
 mod scene;
 mod selftest;
@@ -44,6 +45,9 @@ enum Commands {
         #[arg(long, conflicts_with = "no_window")]
         full_screen: bool,
     },
+    /// Show the folder of the reports and logs. Used by the GUI
+    #[command(hide = true)]
+    Logs,
     /// Compile the shaders again after changing one (needs Microsoft's DXC)
     BuildShaders {
         #[arg(long, env = "CLOCKMAXXER_DXC", default_value = "dxc")]
@@ -62,6 +66,8 @@ enum Commands {
         parent: Option<u32>,
         #[arg(long)]
         logs: PathBuf,
+        #[arg(long)]
+        stem: Option<String>,
         #[arg(long)]
         debug_layer: bool,
         #[arg(long)]
@@ -95,6 +101,9 @@ struct RunArgs {
     /// End early, with a verdict, when standard input closes. Used by the GUI
     #[arg(long, hide = true)]
     stop_on_stdin: bool,
+    /// What this run is part of, for the list of past runs. Used by the GUI
+    #[arg(long, hide = true)]
+    part_of: Option<String>,
     /// Windows: hardware video encode and decode
     #[arg(long)]
     video: bool,
@@ -117,10 +126,15 @@ fn main() {
             inject_fault: a.inject_fault,
             force: a.force,
             stop_on_stdin: a.stop_on_stdin,
+            part_of: a.part_of,
             extras: launcher::Extras { video: a.video, capture: a.capture, second_screen: a.second_screen },
         }),
         Commands::List => {
             tests::TESTS.iter().for_each(|t| println!("{:<11} {}", t.name, t.about));
+            0
+        }
+        Commands::Logs => {
+            println!("{}", launcher::logs_folder(None).display());
             0
         }
         Commands::Hangs => launcher::list_hangs(),
@@ -137,9 +151,10 @@ fn main() {
             selftest::run(debug_layer, show)
         }
         Commands::BuildShaders { dxc, only } => build_shaders::run(&dxc, only.as_deref()),
-        Commands::Host { test, seconds, parent, logs, debug_layer, stop_on_stdin, meet } => match tests::find(&test) {
+        Commands::Host { test, seconds, parent, logs, stem, debug_layer, stop_on_stdin, meet } => match tests::find(&test) {
             Some(t) => {
-                let o = host::Options { name: test, seconds, parent, logs, validate: debug_layer, stop_on_stdin, meet };
+                let validate = debug_layer;
+                let o = host::Options { name: test, seconds, parent, logs, stem, validate, stop_on_stdin, meet };
                 host::run(&o, t.view, t.run)
             }
             None => {

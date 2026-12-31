@@ -1,4 +1,4 @@
-use super::{GAMES, Hangs, LocalTime, Reading};
+use super::{GAMES, Hangs, Input, LocalTime, Reading};
 use crate::error::{At, Result};
 use ash::{khr, vk};
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -17,7 +17,8 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DispatchMessageW, GetSystemMetrics, MSG, PM_REMOVE, PeekMessageW, SM_CXSCREEN, SM_CYSCREEN,
-    SW_SHOWNOACTIVATE, SetProcessDPIAware, ShowWindow, WS_EX_NOACTIVATE, WS_POPUP, WS_VISIBLE,
+    SC_CLOSE, SW_SHOW, SetForegroundWindow, SetProcessDPIAware, ShowWindow, WM_CLOSE, WM_KEYDOWN, WM_SYSCOMMAND,
+    WM_SYSKEYDOWN, WS_POPUP, WS_VISIBLE,
 };
 
 fn wide(s: &str) -> Vec<u16> {
@@ -56,7 +57,7 @@ impl Window {
             let (class, title) = (wide("STATIC"), wide(title));
             let null = std::ptr::null_mut();
             let hwnd = CreateWindowExW(
-                WS_EX_NOACTIVATE,
+                0,
                 class.as_ptr(),
                 title.as_ptr(),
                 WS_POPUP | WS_VISIBLE,
@@ -72,7 +73,9 @@ impl Window {
             if hwnd.is_null() {
                 return Err("CreateWindowEx failed".into());
             }
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            // With the keyboard, so that Esc works in it. Windows may refuse that; then Esc works in the GUI.
+            ShowWindow(hwnd, SW_SHOW);
+            SetForegroundWindow(hwnd);
             Ok(Window { hwnd: hwnd as isize, module: module as isize, size: (w, h) })
         }
     }
@@ -81,15 +84,26 @@ impl Window {
         unsafe { khr::win32_surface::Instance::new(entry, instance).create_win32_surface(&info, None) }
             .at("vkCreateWin32SurfaceKHR")
     }
-    /// Call regularly from the thread that created the window. False = the user closed it, which cannot happen here.
-    pub fn pump(&self) -> bool {
+    /// Call regularly from the thread that created the window.
+    pub fn pump(&self) -> Input {
+        const ESCAPE: usize = 0x1b;
+        const F4: usize = 0x73;
+        let mut input = Input::Nothing;
         unsafe {
             let mut m: MSG = std::mem::zeroed();
             while PeekMessageW(&mut m, self.hwnd as _, 0, 0, PM_REMOVE) != 0 {
-                DispatchMessageW(&m);
+                match (m.message, m.wParam) {
+                    (WM_KEYDOWN, ESCAPE) => input = Input::Escape,
+                    // Not passed on: Windows would destroy the window while the GPU still draws to it.
+                    (WM_SYSKEYDOWN, F4) | (WM_CLOSE, _) => input = Input::Closed,
+                    (WM_SYSCOMMAND, w) if w & 0xfff0 == SC_CLOSE as usize => input = Input::Closed,
+                    _ => {
+                        DispatchMessageW(&m);
+                    }
+                }
             }
         }
-        true
+        input
     }
 }
 
@@ -306,6 +320,14 @@ pub fn local_time() -> LocalTime {
         second: t.wSecond.into(),
     }
 }
+
+/// Not known here.
+pub fn boot_id() -> Option<String> {
+    None
+}
+
+/// Windows stores the names of new files with the files.
+pub fn sync_folder(_: &std::path::Path) {}
 
 /// System memory that programs can still use.
 pub fn free_ram() -> Option<u64> {

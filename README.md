@@ -26,7 +26,7 @@ On Windows the program is `target\release\clockmaxxer.exe`. It is a single file 
 
 ### Window
 
-There is also a window to pick a test, start and stop it, and watch clock, voltage, power and temperature. Build the benchmark first, then:
+There is also a window, which is the easiest way to start. It shows clock, voltage, power and temperature. Build the benchmark first, then:
 
 ```sh
 cargo gui
@@ -34,9 +34,22 @@ cargo gui
 
 It is a separate program (`target/release/clockmaxxer-gui`) that starts the command above, so the same safety rules apply. It needs Rust 1.95 or later, and on Linux the development files of `xkbcommon`, `xkbcommon-x11`, `xcb`, `wayland`, `fontconfig` and `freetype`. The first build takes a few minutes.
 
-- **Stop** ends the test early and still gives a verdict. Closing the window stops the test too.
+- **Cycle mode** is the first page and the recommended way to check a card. One button runs seven steps, one after another, and repeats them until you stop it or one fails: `clockmax`, `peak`, `game`, `siegeclock`, `raster`, then `ue` with `peak` and `edge`, then `game` with `vram`. Each takes 60 seconds unless you choose another time, with 5 seconds of rest in between. If a step fails, the window names it and says what to do next.
+- **Single test** is for one main test (`peak`, `clockmax`, `game`, `siegeclock`, `siege`, `raster`, `framegen`, `ue`, `edge`, `vram`). Under **Also run**, tick `ue`, `edge` or `vram` to run them at the same time. The special tests (`quick`, `peakclock`, `clockhunt`, `coldpeak`, `dutyhunt`) need an otherwise idle GPU or measure the clock, so they run alone. On the command line every test can run alone or next to any other.
+- **Past runs** opens the graphs and reports of earlier runs. If the last run was cut off, for example by a crash or a restart, the window says so when it opens and shows what was saved. The newest 50 runs are kept.
+- **Esc** or **Stop** ends everything, also the rest of the cycle, and still gives a verdict. Closing the window stops the test too.
 - The window is drawn by the GPU under test. It is redrawn only twice a second during a run, but use the command line for the cleanest numbers.
 - Most tests cover a whole monitor, so put the window on another one to watch.
+
+### Stopping a test
+
+Press **Esc** while the test or the window of the benchmark has the keyboard. With several tests, this ends all of them. Tests without a window of their own can be stopped with Esc in the benchmark's window, or with Ctrl+C in a terminal. Ctrl+C gives no verdict, and the run is then listed as cut off.
+
+### After a crash or restart
+
+Sensor readings, frame times and the current phase are written to `logs` during the test, and the disk is told to store them about once a second. So after a driver timeout or a forced restart, all but about the last second should still be there. Each run also has a file `run_<date>_<time>.txt`. It is written before the GPU gets any load, and gets its last line, `end`, with the result. A run without that line was cut off.
+
+When a new run starts, the oldest are deleted so that 50 stay, each with all its files. The last run that was cut off is always kept. Logs without a `run_` file, from older versions, are never deleted.
 
 ### Requirements
 
@@ -66,9 +79,9 @@ Pick one with `clockmaxxer run <test>`. Add others next to it with `--side-load 
 
 ### Running tests together
 
-With `--side-load` (or **alongside** in the window), each test sets itself up and sizes its load alone, one after another. Then all start at the same moment. The main test sets the length, and every test counts for the verdict.
+With `--side-load` (or **Also run** in the window), each test sets itself up and sizes its load alone, one after another. Then all start at the same moment. The main test sets the length, and every test counts for the verdict.
 
-This changes the load, not just its size. In one 8 second run each, `ue` with `peak` and `edge` swung the core voltage about nine times as often as `peak` alone and drew far more power on average, but the clock stayed about 100 MHz lower. So use it for sudden load changes, and run tests alone to reach the highest clock.
+This changes the load, not just its size. In one 8 second run each, `ue` with `peak` and `edge` swung the core voltage about nine times as often as `peak` alone and drew far more power on average, but the clock stayed about 100 MHz lower. So use it for sudden load changes, and run tests alone to reach the highest clock. The numbers are in [Results](docs/RESULTS.md#tests-alone-and-together).
 
 ### Options of `run`
 
@@ -101,20 +114,20 @@ Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recor
 | 4 | Stall without device loss |
 | 5 | Invalid test (validation errors) |
 | 6 | The system recorded a hang |
+| 7 | Stopped by the user, no failure seen until then |
 
 ## Safety rules built in
 
 - One GPU test at a time, enforced with a lock file.
-- No test runs longer than 3 minutes.
+- No test runs longer than 3 minutes. Cycle mode repeats its steps, so in total it runs until you stop it.
 - It will not start while Rainbow Six Siege, Stalker 2 or Stellar Blade is running. Other games are not detected.
 - It never changes driver, clock or system settings. Set offsets yourself.
 
 ## Linux notes
 
 - Under Wayland the window is a native one, otherwise X11 is used. `CLOCKMAXXER_WINDOW=x11` or `wayland` in the environment decides it by hand.
-- Wayland: full-screen tests cover the monitor with the most pixels, in its real resolution whatever the display scale. Closing the window, for example with Alt+F4, ends the test early.
-- X11: they cover the primary monitor, above all other windows, and cannot be closed. With display scaling, XWayland may report a size other than the monitor's own; tests then draw at 4K as usual and scale the image.
-- Ctrl+C in the terminal stops a test in both cases.
+- Wayland: full-screen tests cover the monitor with the most pixels, in its real resolution whatever the display scale. Esc, or closing the window, for example with Alt+F4, ends the test early.
+- X11: they cover the primary monitor, above other windows. Esc or closing the window ends the test early. With display scaling, XWayland may report a size other than the monitor's own; tests then draw at 4K as usual and scale the image.
 - Wayland usually offers `mailbox` presentation and X11 `immediate`. Both leave the frame rate uncapped.
 - The hang check reads the kernel log. Without the right to read it (group `systemd-journal`, `wheel` or `adm`), the program says that hangs were not checked.
 - Mesa's RADV driver has no transfer queue by default, so copies run on a compute queue of their own.
@@ -123,9 +136,10 @@ Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recor
 
 ## Known limits
 
-- **The Rust version has not been run on Windows yet.** Its Windows code passes the compiler checks, and the tests are the same code as on Linux. The window, sensors, hang check and the three Windows-only options are the parts to check first.
+- **The Rust version has not been run on Windows yet.** The changes for Esc have not even been compiled for Windows. The code before them passed the compiler checks, and the tests are the same code as on Linux. The window, sensors, hang check and the three Windows-only options are the parts to check first.
 - The window (`cargo gui`) has only been built and used on Linux.
 - `ue`, `edge` and `peak` check fixed test calculations, not the rendered image.
+- On Windows, a run that was cut off is found too, but the window cannot tell whether the PC was restarted.
 - Sensor readings cannot show true voltage droop.
 - GPU-assisted validation has not been used.
 - `clockmaxxer host` runs a test without the safety checks. It is only meant for the launcher.
@@ -137,6 +151,7 @@ Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recor
 | `src/main.rs`, `src/launcher.rs` | Command line; lock, processes and verdict |
 | `src/gpu/` | The Vulkan layer |
 | `src/host.rs` | What a test runs in: time, sensors, checks, report |
+| `src/record.rs` | The file that tells a finished run from one that was cut off |
 | `src/platform/` | Window, sensors, processes and hang records, for each system |
 | `src/tests/` | One file per test or family of tests |
 | `gui/` | The window, a separate crate built with [gpui](https://www.gpui.rs) |

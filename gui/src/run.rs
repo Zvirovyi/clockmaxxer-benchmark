@@ -45,6 +45,13 @@ pub fn list_tests(program: &Path) -> Result<Vec<Test>, String> {
     if tests.is_empty() { Err(format!("{} lists no tests", program.display())) } else { Ok(tests) }
 }
 
+/// Where the benchmark keeps its reports and logs.
+pub fn logs_folder(program: &Path) -> Option<PathBuf> {
+    let o = command(program).arg("logs").output().ok().filter(|o| o.status.success())?;
+    let folder = PathBuf::from(String::from_utf8(o.stdout).ok()?.trim());
+    folder.is_absolute().then_some(folder)
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Sample {
     pub time: f32,
@@ -57,6 +64,20 @@ fn parse_sample(line: &str) -> Option<(Sample, &str)> {
     let [time, phase, clock, _, _, volt, watt, hot] = f[..] else { return None };
     let n = |s: &str| s.parse::<f32>().ok();
     Some((Sample { time: n(time)?, values: [n(clock)?, n(volt)?, n(watt)?, n(hot)?] }, phase))
+}
+
+/// All readings in a telemetry file, and the last phase. Lines that were cut off or damaged are skipped.
+pub fn read_samples(path: &Path) -> (Vec<Sample>, Option<String>) {
+    let text = std::fs::read(path).unwrap_or_default();
+    let (mut samples, mut phase) = (Vec::new(), None);
+    let whole = text.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    for line in String::from_utf8_lossy(&text[..whole]).lines() {
+        if let Some((s, p)) = parse_sample(line) {
+            samples.push(s);
+            phase = Some(p.to_string());
+        }
+    }
+    (samples, phase)
 }
 
 /// Reads what was added to a file, in whole lines.
@@ -84,6 +105,8 @@ pub struct Settings {
     pub side_load: Vec<String>,
     pub seconds: u32,
     pub validate: bool,
+    /// Kept with the results: what this run is a part of
+    pub part_of: Option<String>,
 }
 impl Settings {
     fn arguments(&self) -> Vec<String> {
@@ -94,6 +117,9 @@ impl Settings {
         }
         if self.validate {
             a.push("--debug-layer".into());
+        }
+        if let Some(p) = &self.part_of {
+            a.extend(["--part-of".into(), p.clone()]);
         }
         a
     }
@@ -117,6 +143,8 @@ pub struct News {
     pub lines: Vec<String>,
     pub samples: Vec<Sample>,
     pub phase: Option<String>,
+    /// The setup is over, and the time of the test runs.
+    pub measuring: bool,
     pub exit: Option<Option<i32>>,
 }
 
@@ -162,6 +190,7 @@ impl Run {
         for e in self.events.try_iter() {
             match e {
                 Event::Exit(code) => n.exit = Some(code),
+                Event::Line(l) if l == "CLOCK STARTED" => n.measuring = true,
                 Event::Line(l) => match l.strip_prefix("LOG ") {
                     None => n.lines.push(l),
                     // Tests that run alongside have logs of their own.
@@ -193,10 +222,13 @@ pub enum Level {
     Warning,
     Bad,
 }
+/// Exit code: the user ended the run, and nothing had failed until then.
+pub const STOPPED: i32 = 7;
 /// The meaning of an exit code of `clockmaxxer run`.
 pub fn verdict(code: Option<i32>) -> (Level, &'static str) {
     match code {
         Some(0) => (Level::Good, "No failure seen"),
+        Some(STOPPED) => (Level::Good, "Stopped by you. No failure seen until then"),
         Some(2) => (Level::Bad, "Device lost: a real hang"),
         Some(3) => (Level::Bad, "Wrong results: calculation errors"),
         Some(4) => (Level::Bad, "Stall without device loss"),
@@ -252,8 +284,9 @@ mod tests {
     }
     #[test]
     fn arguments() {
-        let s = Settings { test: "ue".into(), side_load: vec!["vram".into(), "raster".into()], seconds: 60, validate: true };
-        assert_eq!(s.arguments().join(" "), "run ue --seconds 60 --stop-on-stdin --side-load vram,raster --debug-layer");
+        let s =
+            Settings { test: "ue".into(), side_load: vec!["vram".into(), "raster".into()], seconds: 60, validate: true, part_of: Some("Round 1".into()) };
+        assert_eq!(s.arguments().join(" "), "run ue --seconds 60 --stop-on-stdin --side-load vram,raster --debug-layer --part-of Round 1");
     }
     #[test]
     fn logs_of_similar_names_are_told_apart() {
@@ -271,6 +304,21 @@ mod tests {
         assert_eq!(t.read(), "bc\n");
         assert_eq!(t.read(), "");
         std::fs::remove_file(&path).unwrap();
+    }
+    #[test]
+    fn telemetry_that_was_cut_off() {
+        let path = std::env::temp_dir().join(format!("clockmaxxer-gui-cut-{}", std::process::id()));
+        // As after a power loss: zeros instead of data, then half a line.
+        std::fs::write(&path, b"TimeSec,Phase\n1.0,Calm,3331,1258,99,1180,112,71\n\0\0\0\n2.0,Hit,3000,1258,99,1100,300,7").unwrap();
+        let (samples, phase) = read_samples(&path);
+        assert_eq!((samples.len(), samples[0].time, phase.as_deref()), (1, 1.0, Some("Calm")));
+        std::fs::remove_file(&path).unwrap();
+        assert!(read_samples(&path).0.is_empty());
+    }
+    #[test]
+    fn a_stop_by_the_user_is_not_a_failure() {
+        assert_eq!(verdict(Some(STOPPED)).0, Level::Good);
+        assert_ne!(verdict(Some(STOPPED)).1, verdict(Some(0)).1);
     }
     #[test]
     fn thinning_keeps_peaks_in_order() {

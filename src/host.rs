@@ -1,11 +1,11 @@
 //! Everything a test needs besides its own GPU work: time, sensors, notes, result checks and the report.
 use crate::error::{Error, Result};
 use crate::gpu::{Gpu, vk};
-use crate::platform::{self, Process, Reading, Sensors, Window};
+use crate::platform::{self, Input, Process, Reading, Sensors, Window};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{BufWriter, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -23,6 +23,8 @@ pub mod code {
     pub const INVALID: i32 = 5;
     /// Launcher only.
     pub const HANG_RECORDED: i32 = 6;
+    /// The user ended it early, and nothing had failed until then.
+    pub const STOPPED: i32 = 7;
 }
 
 /// The files through which tests that run together and the launcher find each other.
@@ -52,6 +54,8 @@ pub struct Options {
     pub seconds: f64,
     pub parent: Option<u32>,
     pub logs: PathBuf,
+    /// Start of the names of the log files [default: made from the test and the time]
+    pub stem: Option<String>,
     pub validate: bool,
     /// Ends the test early when standard input closes.
     pub stop_on_stdin: bool,
@@ -75,13 +79,17 @@ struct State {
     notes: Vec<String>,
     frames: HashMap<Arc<str>, Frames>,
     last_frame: f64,
-    last_flush: f64,
     parent_checked: f64,
-    telemetry: BufWriter<File>,
-    frame_log: BufWriter<File>,
+    telemetry: String, // lines not yet in the file, see `save`
+    frame_log: String,
     mismatches: u64,
     checks: u64,
     not_run: Option<String>,
+    display_lost: bool,
+}
+struct Logs {
+    telemetry: File,
+    frames: File,
 }
 
 pub struct Host {
@@ -98,6 +106,7 @@ pub struct Host {
     stem: PathBuf,
     meet: Mutex<Option<PathBuf>>, // None once everyone is ready
     state: Mutex<State>,
+    logs: Mutex<Logs>,
 }
 
 impl Host {
@@ -108,30 +117,33 @@ impl Host {
             v => Some(Window::open(&format!("clockmaxxer {}", o.name), (v == View::Small).then_some((1280, 720)))?),
         };
         let gpu = Gpu::new(window.as_ref(), o.validate)?;
-        let stem = o.logs.join(format!("vk_{}_{}", o.name, platform::local_time().file_stamp()));
-        let create = |end: &str, head: &str| -> Result<BufWriter<File>> {
+        let stem = o.logs.join(o.stem.clone().unwrap_or_else(|| log_stem(&o.name)));
+        let create = |end: &str, head: &str| -> Result<File> {
             let path = with_end(&stem, end);
-            let file = File::create(&path).map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
-            let mut w = BufWriter::new(file);
-            let _ = writeln!(w, "{head}");
-            Ok(w)
+            let file = File::create(&path).and_then(|mut f| writeln!(f, "{head}").and_then(|_| f.sync_all()).map(|_| f));
+            Ok(file.map_err(|e| format!("Cannot write {}: {e}", path.display()))?)
         };
+        let logs = Logs {
+            telemetry: create(
+                "_telemetry.csv",
+                "TimeSec,Phase,GfxClkMHz,MemClkMHz,GfxActivityPct,VoltageMv,BoardPowerW,HotspotTempC",
+            )?,
+            frames: create("_frames.csv", "TimeSec,Phase,FrameMs,Tag")?,
+        };
+        platform::sync_folder(&o.logs);
         let state = State {
             phase: "Setup".into(),
             samples: Vec::new(),
             notes: Vec::new(),
             frames: HashMap::new(),
             last_frame: 0.0,
-            last_flush: 0.0,
             parent_checked: 0.0,
-            telemetry: create(
-                "_telemetry.csv",
-                "TimeSec,Phase,GfxClkMHz,MemClkMHz,GfxActivityPct,VoltageMv,BoardPowerW,HotspotTempC",
-            )?,
-            frame_log: create("_frames.csv", "TimeSec,Phase,FrameMs,Tag")?,
+            telemetry: String::new(),
+            frame_log: String::new(),
             mismatches: 0,
             checks: 0,
             not_run: None,
+            display_lost: false,
         };
         let sensors = Sensors::open(gpu.pci.as_deref()).filter(|s| s.read().is_some());
         let host = Host {
@@ -148,6 +160,7 @@ impl Host {
             stem,
             meet: Mutex::new(o.meet.clone()),
             state: Mutex::new(state),
+            logs: Mutex::new(logs),
         };
         Ok((host, sensors))
     }
@@ -171,6 +184,30 @@ impl Host {
             thread::sleep(Duration::from_millis(3));
         }
     }
+    /// Writes the new lines to the files. Apart from the threads that make them, so that a slow disk does not disturb the test.
+    /// `sync`: also makes the disk store them, so that they survive if the whole system goes down.
+    fn save(&self, sync: bool) {
+        let mut logs = self.logs.lock().unwrap_or_else(|e| e.into_inner());
+        let (telemetry, frames) = {
+            let mut s = self.state();
+            (std::mem::take(&mut s.telemetry), std::mem::take(&mut s.frame_log))
+        };
+        let _ = logs.telemetry.write_all(telemetry.as_bytes());
+        let _ = logs.frames.write_all(frames.as_bytes());
+        if sync {
+            let _ = logs.telemetry.sync_data();
+            let _ = logs.frames.sync_data();
+        }
+    }
+    /// Twice a second to the files, which the GUI reads, and once a second to the disk.
+    fn saver(&self) {
+        let mut sync = false;
+        while !self.stop.load(Ordering::Acquire) {
+            self.save(sync);
+            sync = !sync;
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
     /// If a driver call never returns, no GPU wait can time out: writes a short report and ends the process as a stall.
     /// Runs apart from the sensors, because reading those can block too while the driver recovers.
     fn watchdog(&self) {
@@ -179,8 +216,9 @@ impl Host {
             if beat > 0.0 && self.now() - beat > 45.0 {
                 let phase = self.state().phase.clone();
                 let v = format!("STALL: no progress for 45 s in phase {phase}");
-                let _ = std::fs::write(with_end(&self.stem, "_report.txt"), format!("Verdict      : {v}\n"));
+                let _ = write_synced(&with_end(&self.stem, "_report.txt"), &format!("Verdict      : {v}\n"));
                 println!("VULKAN RESULT: {v}");
+                self.save(true);
                 std::process::exit(code::STALL);
             }
             thread::sleep(Duration::from_millis(250));
@@ -205,12 +243,7 @@ impl Host {
         if let Err(e) = std::fs::write(meet::ready(&meet, std::process::id()), "") {
             self.note(format!("Cannot tell the launcher that this test is ready: {e}"));
         }
-        let mut flushed = 0.0;
         while !meet::go(&meet).exists() && self.alive() {
-            if self.now() - flushed > 0.5 {
-                flushed = self.now();
-                let _ = self.state().telemetry.flush();
-            }
             thread::sleep(Duration::from_millis(5));
         }
     }
@@ -218,6 +251,7 @@ impl Host {
     pub fn start_clock(&self) {
         self.wait_for_others();
         self.end.store((self.now() + self.seconds).to_bits(), Ordering::Relaxed);
+        println!("CLOCK STARTED"); // read by the GUI
     }
     pub fn set_phase(&self, phase: &str) {
         let mut s = self.state();
@@ -232,10 +266,12 @@ impl Host {
     pub fn alive(&self) -> bool {
         let t = self.now();
         self.beat.store(t.to_bits(), Ordering::Relaxed);
-        if let Some(w) = &self.window
-            && !w.pump()
-        {
-            self.stop_early("the window was closed");
+        match self.window.as_ref().map_or(Input::Nothing, |w| w.pump()) {
+            Input::Nothing => {}
+            Input::Escape => self.stop_early("Esc was pressed"),
+            Input::Closed => self.stop_early("the window was closed"),
+            // Not the user: the desktop itself may have crashed, as after a GPU reset.
+            Input::Lost => self.state().display_lost = true,
         }
         if let Some(p) = &self.parent {
             let mut s = self.state();
@@ -256,7 +292,10 @@ impl Host {
     }
     /// The run cannot go on, whatever the time.
     pub fn broken(&self) -> bool {
-        self.gpu.failed() || self.parent_gone.load(Ordering::Relaxed) || self.closed.load(Ordering::Relaxed)
+        self.gpu.failed()
+            || self.parent_gone.load(Ordering::Relaxed)
+            || self.closed.load(Ordering::Relaxed)
+            || self.state().display_lost
     }
     /// `alive`, as an error.
     pub fn check_alive(&self) -> Result {
@@ -274,12 +313,6 @@ impl Host {
         f.seconds += seconds;
         if seconds > 0.003 || !tag.is_empty() {
             let _ = writeln!(s.frame_log, "{t:.4},{phase},{:.2},{tag}", seconds * 1000.0);
-        }
-        // Often, so that little is lost if the whole system goes down.
-        if t - s.last_flush > 0.5 {
-            s.last_flush = t;
-            let _ = s.frame_log.flush();
-            let _ = s.telemetry.flush();
         }
     }
 
@@ -337,7 +370,7 @@ impl Host {
         self.beat.store(0, Ordering::Relaxed);
         let (validation_errors, warnings, messages) = self.gpu.validation_log();
         let failure = self.gpu.failure();
-        let mut s = self.state();
+        let s = self.state();
         let (code, verdict) = match &*failure {
             Some(f) if f.result == vk::Result::ERROR_DEVICE_LOST => (code::DEVICE_LOST, format!("DEVICE LOST at {}", f.at)),
             Some(f) if f.result == vk::Result::TIMEOUT => (code::STALL, format!("STALL at {}", f.at)),
@@ -345,9 +378,15 @@ impl Host {
             None => match (error, &s.not_run) {
                 (Some(e), _) => (code::ERROR, format!("TEST ERROR: {e}")),
                 (_, Some(why)) => (code::ERROR, format!("NOT RUN: {why}")),
+                _ if s.display_lost => {
+                    (code::ERROR, "TEST ERROR: the connection to the desktop was lost. It may have crashed".to_string())
+                }
                 _ if s.mismatches != 0 => (code::WRONG_RESULTS, format!("WRONG RESULTS: {}", s.mismatches)),
                 _ if validation_errors != 0 => {
                     (code::INVALID, format!("INVALID TEST: {validation_errors} validation errors"))
+                }
+                _ if self.closed.load(Ordering::Relaxed) => {
+                    (code::STOPPED, "Stopped early by the user, no failure seen until then".to_string())
                 }
                 _ => (code::OK, "No failure seen in this run".to_string()),
             },
@@ -379,16 +418,26 @@ impl Host {
             }
         }
         let path = with_end(&self.stem, "_report.txt");
-        if let Err(e) = std::fs::write(&path, &t) {
+        drop(s);
+        if let Err(e) = write_synced(&path, &t) {
             println!("Cannot write {}: {e}", path.display());
         }
-        let _ = s.telemetry.flush();
-        let _ = s.frame_log.flush();
+        self.save(true);
         println!("{t}\nVULKAN RESULT: {verdict}");
         code
     }
 }
 
+/// Start of the names of the log files of a test that starts now.
+pub fn log_stem(test: &str) -> String {
+    format!("vk_{test}_{}", platform::local_time().file_stamp())
+}
+/// Returns when the disk has stored it.
+fn write_synced(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut f = File::create(path)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()
+}
 fn with_end(stem: &Path, end: &str) -> PathBuf {
     let mut p = stem.as_os_str().to_owned();
     p.push(end);
@@ -495,6 +544,7 @@ pub fn run(o: &Options, view: View, test: TestFn) -> i32 {
     );
     println!("LOG {}", h.stem.display()); // read by the GUI
     thread::spawn(|| h.watchdog());
+    let saver = thread::spawn(|| h.saver());
     if o.stop_on_stdin {
         thread::spawn(|| {
             wait_for_stdin_to_close();
@@ -515,6 +565,7 @@ pub fn run(o: &Options, view: View, test: TestFn) -> i32 {
     if let Some(t) = sampler {
         join_for(&t, 2.0);
     }
+    join_for(&saver, 2.0);
     h.finish(error)
 }
 

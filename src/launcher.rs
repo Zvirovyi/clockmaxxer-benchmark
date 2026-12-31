@@ -1,12 +1,14 @@
 //! Starts tests as processes of their own, one run at a time, and judges them together with the system's record of GPU hangs.
 use crate::gpu::validation;
-use crate::host::{code, meet, wait_for_stdin_to_close};
+use crate::host::{code, log_stem, meet, wait_for_stdin_to_close};
 use crate::platform::{self, Hangs, Process};
+use crate::record::Record;
 use crate::tests;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -25,6 +27,8 @@ pub struct Options {
     pub force: bool,
     /// Ends the run early, with a verdict, when standard input closes.
     pub stop_on_stdin: bool,
+    /// What this run is part of, for the list of past runs.
+    pub part_of: Option<String>,
     pub extras: Extras,
 }
 /// Windows only: extra load from the scripts in `windows`.
@@ -44,6 +48,12 @@ impl Extras {
 fn repository() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     exe.ancestors().skip(1).find(|d| d.join("Cargo.toml").exists() && d.join("shaders").exists()).map(Path::to_path_buf)
+}
+
+/// Where reports and logs go.
+pub fn logs_folder(chosen: Option<&Path>) -> PathBuf {
+    let logs = chosen.map_or_else(|| repository().unwrap_or_default().join("logs"), Path::to_path_buf);
+    std::path::absolute(&logs).unwrap_or(logs)
 }
 
 /// One GPU test at a time. The open file is the lock; the process IDs inside also catch tests left over from a killed launcher.
@@ -156,10 +166,12 @@ fn wait(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> 
     }
 }
 
-/// The worst result wins: 2 device lost > 6 hang recorded by the system > 4 stall > 3 wrong results > 5 invalid > 1 error > 0.
+/// The worst result wins: 2 device lost > 6 hang recorded by the system > 4 stall > 3 wrong results > 5 invalid > 1 error > 7 stopped
+/// by the user > 0.
 fn worst(codes: &[i32]) -> i32 {
     let rank = [
         code::OK,
+        code::STOPPED,
         code::ERROR,
         code::INVALID,
         code::WRONG_RESULTS,
@@ -167,7 +179,7 @@ fn worst(codes: &[i32]) -> i32 {
         code::HANG_RECORDED,
         code::DEVICE_LOST,
     ];
-    let place = |c: &i32| rank.iter().position(|r| r == c).unwrap_or(1);
+    let place = |c: &i32| rank.iter().position(|r| r == c).unwrap_or(2); // unknown = an error
     codes.iter().map(place).max().map_or(code::ERROR, |i| rank[i])
 }
 
@@ -203,6 +215,9 @@ struct Run {
     env: Vec<(&'static str, String)>,
     validate: bool,
     stop_on_stdin: bool,
+    /// Input of the main test, which ends when this closes
+    stop: Arc<Mutex<Option<ChildStdin>>>,
+    record: Option<Record>,
     /// Only for tests that run together
     meet: Option<PathBuf>,
     parts: Vec<Part>,
@@ -218,11 +233,14 @@ impl Run {
     fn start_test(&mut self, name: &str, seconds: f64, parent: u32, limit: Duration) -> std::io::Result<u32> {
         let mut c = Command::new(std::env::current_exe()?);
         c.args(["host", name, "--seconds", &seconds.to_string(), "--parent", &parent.to_string(), "--logs"]);
-        c.arg(&self.logs).envs(self.env.iter().map(|(k, v)| (k, v)));
+        let stem = log_stem(name);
+        c.arg(&self.logs).arg("--stem").arg(&stem).envs(self.env.iter().map(|(k, v)| (k, v)));
         if cfg!(target_os = "linux") {
             c.envs(mesa_environment(name, std::env::var("RADV_DEBUG").ok()));
         }
-        if self.stop_on_stdin && self.parts.is_empty() {
+        // With several tests, Esc in the window of one of them has to end all.
+        let stoppable = self.parts.is_empty() && (self.stop_on_stdin || self.meet.is_some());
+        if stoppable {
             c.arg("--stop-on-stdin").stdin(Stdio::piped());
         } else {
             c.stdin(Stdio::null());
@@ -233,7 +251,29 @@ impl Run {
         if self.validate {
             c.arg("--debug-layer");
         }
-        self.start(name, c, limit)
+        if let Some(r) = &mut self.record {
+            r.log(name, &stem); // before the test puts any load on the GPU
+        }
+        let pid = self.start(name, c, limit)?;
+        if stoppable {
+            *self.stop.lock().unwrap() = self.parts[0].child.stdin.take();
+        }
+        Ok(pid)
+    }
+    /// The user ended one of the tests.
+    fn stopped(&mut self) -> bool {
+        let by_user = |p: &mut Part| matches!(p.child.try_wait(), Ok(Some(s)) if s.code() == Some(code::STOPPED));
+        self.parts.iter_mut().any(by_user)
+    }
+    /// Until the main test ends. If the user ends another one, the main test is told to end, and the rest end with it.
+    fn wait_for_main(&mut self) {
+        let end = Instant::now() + self.parts[0].limit;
+        while matches!(self.parts[0].child.try_wait(), Ok(None)) && Instant::now() < end {
+            if self.stopped() {
+                self.stop.lock().unwrap().take();
+            }
+            sleep(Duration::from_millis(20));
+        }
     }
     fn script(&self, name: &str) -> std::io::Result<Command> {
         let root = repository().ok_or_else(|| std::io::Error::other("the windows folder of the repository is needed"))?;
@@ -254,7 +294,7 @@ impl Run {
         let ready = meet::ready(&m, self.parts[newest].child.id());
         while !ready.exists() {
             let ended = [0, newest].iter().any(|i| !matches!(self.parts[*i].child.try_wait(), Ok(None)));
-            if ended {
+            if ended || self.stopped() {
                 return;
             }
             if Instant::now() > end {
@@ -273,18 +313,19 @@ impl Run {
             return Ok((vec![code::ERROR], false));
         }
         let main = self.start_test(&o.test, seconds, std::process::id(), Duration::from_secs_f64(seconds + 120.0))?;
-        if let Some(stop) = self.parts[0].child.stdin.take() {
+        if self.stop_on_stdin {
             // The main test ends when its input closes; the side loads end with it.
+            let stop = self.stop.clone();
             thread::spawn(move || {
                 wait_for_stdin_to_close();
-                drop(stop);
+                stop.lock().unwrap().take();
             });
         }
         // One after another, so that each sizes its load alone. Then all start at the same moment.
         if self.meet.is_some() {
             for name in &o.side_load {
                 self.wait_until_ready();
-                if !matches!(self.parts[0].child.try_wait(), Ok(None)) {
+                if self.stopped() || !matches!(self.parts[0].child.try_wait(), Ok(None)) {
                     break; // the main test failed or was stopped
                 }
                 self.start_test(name, MAX_SECONDS, main, side)?;
@@ -305,9 +346,12 @@ impl Run {
         if o.extras.second_screen && wait(&mut self.parts[0].child, Duration::from_secs(12)).is_none() {
             self.second_screen("usage")?;
         }
+        self.wait_for_main();
         let (mut codes, mut stuck) = (Vec::new(), false);
         for p in &mut self.parts {
-            match wait(&mut p.child, p.limit) {
+            // The main test had its time in `wait_for_main`.
+            let limit = if p.child.id() == main { Duration::ZERO } else { p.limit };
+            match wait(&mut p.child, limit) {
                 Some(s) => {
                     match s.code() {
                         Some(c) => println!("{}: exit code {c}", p.label),
@@ -344,14 +388,11 @@ pub fn run(o: &Options) -> i32 {
         return code::ERROR;
     }
     let root = repository();
-    let logs = o.logs.clone().unwrap_or_else(|| root.clone().unwrap_or_default().join("logs"));
-    let logs = match fs::create_dir_all(&logs).and_then(|_| std::path::absolute(&logs)) {
-        Ok(l) => l,
-        Err(e) => {
-            println!("Cannot create {}: {e}", logs.display());
-            return code::ERROR;
-        }
-    };
+    let logs = logs_folder(o.logs.as_deref());
+    if let Err(e) = fs::create_dir_all(&logs) {
+        println!("Cannot create {}: {e}", logs.display());
+        return code::ERROR;
+    }
     let lock = match Lock::take(root.unwrap_or_else(std::env::temp_dir).join("GPU.LOCK")) {
         Ok(l) => l,
         Err(e) => {
@@ -374,8 +415,20 @@ pub fn run(o: &Options) -> i32 {
         lock.release();
         return code::ERROR;
     }
-    let mut run = Run { meet, logs, lock, env, validate: o.validate, stop_on_stdin: o.stop_on_stdin, parts: Vec::new() };
-    let (mut codes, stuck) = run.parts(o, o.seconds.clamp(5.0, MAX_SECONDS)).unwrap_or_else(|e| {
+    let seconds = o.seconds.clamp(5.0, MAX_SECONDS);
+    let record = Record::create(&logs, o, seconds).inspect_err(|e| println!("This run will not be in the list: {e}")).ok();
+    let mut run = Run {
+        logs,
+        lock,
+        env,
+        validate: o.validate,
+        stop_on_stdin: o.stop_on_stdin,
+        stop: Arc::default(),
+        record,
+        meet,
+        parts: Vec::new(),
+    };
+    let (mut codes, stuck) = run.parts(o, seconds).unwrap_or_else(|e| {
         println!("LAUNCHER ERROR: {e}");
         (vec![code::ERROR], false)
     });
@@ -388,7 +441,7 @@ pub fn run(o: &Options) -> i32 {
     }
 
     // Give the system time to record a hang after a failure.
-    sleep(Duration::from_secs(if codes.iter().any(|c| *c != code::OK) { 15 } else { 2 }));
+    sleep(Duration::from_secs(if codes.iter().any(|c| ![code::OK, code::STOPPED].contains(c)) { 15 } else { 2 }));
     match platform::hangs_since(start) {
         Hangs::Known(l) if l.is_empty() => {
             println!("No hang record from the system yet. It can be logged late; check again with: clockmaxxer hangs")
@@ -411,9 +464,12 @@ pub fn run(o: &Options) -> i32 {
         run.lock.release();
     }
     let code = worst(&codes);
+    if let Some(r) = run.record {
+        r.end(code);
+    }
     println!(
         "Exit code {code} (0 none seen, 1 test error, 2 device lost, 3 wrong results, 4 stall, 5 invalid test, 6 hang \
-         recorded by the system)"
+         recorded by the system, 7 stopped by the user)"
     );
     code
 }
@@ -429,6 +485,10 @@ mod launcher_tests {
     #[test]
     fn worst_result_wins() {
         assert_eq!(worst(&[0, 0]), 0);
+        assert_eq!(worst(&[7, 0]), 7);
+        assert_eq!(worst(&[7, 3]), 3, "a failure counts even if the user stopped the run");
+        assert_eq!(worst(&[7, 1]), 1);
+        assert_eq!(worst(&[0, 99]), 1);
         assert_eq!(worst(&[0, 1, 5]), 5);
         assert_eq!(worst(&[4, 3]), 4);
         assert_eq!(worst(&[6, 4]), 6);
@@ -445,6 +505,39 @@ mod launcher_tests {
         assert_eq!(radv("raster", None).as_deref(), Some("nobinning"));
         assert_eq!(radv("raster", Some("nodcc")).as_deref(), Some("nodcc,nobinning"));
     }
+    #[cfg(unix)]
+    fn bare(logs: PathBuf, lock: Lock, meet: Option<PathBuf>) -> Run {
+        let (env, parts) = (vec![], vec![]);
+        let stop = Arc::default();
+        Run { logs, lock, env, validate: false, stop_on_stdin: false, stop, record: None, meet, parts }
+    }
+    /// Esc in the window of a side load ends the main test too.
+    #[cfg(unix)]
+    #[test]
+    fn stopping_one_test_stops_all() {
+        let _turn = TURN.lock();
+        let dir = std::env::temp_dir().join(format!("clockmaxxer-stop-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let lock = Lock::take(dir.join("lock")).ok().expect("free");
+        let mut run = bare(dir.clone(), lock, None);
+        let shell = |script: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]).stdin(Stdio::piped());
+            c
+        };
+        let limit = Duration::from_secs(10);
+        run.start("main", shell("cat; exit 7"), limit).unwrap(); // ends when its input closes
+        *run.stop.lock().unwrap() = run.parts[0].child.stdin.take();
+        run.start("side", shell("sleep 0.2; exit 0"), limit).unwrap();
+        run.parts[1].child.wait().unwrap();
+        assert!(!run.stopped(), "a test that ends by itself is not a stop");
+        run.start("side", shell("exit 7"), limit).unwrap();
+        let start = Instant::now();
+        run.wait_for_main();
+        assert!(start.elapsed() < Duration::from_secs(5), "the main test was not stopped");
+        assert_eq!(run.parts[0].child.wait().unwrap().code(), Some(code::STOPPED));
+        fs::remove_dir_all(&dir).unwrap();
+    }
     /// With other programs in place of tests.
     #[cfg(unix)]
     #[test]
@@ -454,7 +547,7 @@ mod launcher_tests {
         fs::create_dir_all(&dir).unwrap();
         let lock = Lock::take(dir.join("lock")).ok().expect("free");
         let (logs, meet) = (dir.clone(), Some(dir.clone()));
-        let mut run = Run { logs, lock, env: vec![], validate: false, stop_on_stdin: false, meet, parts: vec![] };
+        let mut run = bare(logs, lock, meet);
         let sleeper = |seconds: &str| {
             let mut c = Command::new("sleep");
             c.arg(seconds);

@@ -78,3 +78,21 @@ On 31 December 2026 the tests were ported from C# to Rust and run on the same mo
 - **`clockhunt` varies between runs.** One run reached 3331 MHz, as on Windows; three others stayed near 3180-3200 MHz. In those the core voltage peaked near 1.09-1.12 V instead of 1.18 V. The reason is not known. These runs gave each workload under a second.
 - **`raster` first reported wrong pixels, and the cause was the driver's primitive binning.** In about 1 of 500 identical frames, 4 to 30 edge pixels came out differently. It also happened with nothing else running on the GPU, and the same pixels returned with the same values. With binning off, 10,615 checks in a row were equal. `raster` therefore runs with binning off on Linux.
 - Whether this is a fault in Mesa or in the hardware is not known.
+
+## Tests alone and together
+
+On 31 December 2026, same Linux system, stock settings, **one run each**. The figures come from the sensor log of the main test, about 260 readings a second, without setup and waiting.
+
+| Run | Measured time | Average / highest clock | Average / highest power | Voltage swings of 50 mV or more |
+|---|---|---|---|---|
+| `peak` alone | 8.0 s | 3230 / 3333 MHz | 161 / 532 W | 9 per second |
+| `ue` with `peak` and `edge`, first version | 12.3 s | 3187 / 3332 MHz | 181 / 546 W | 34 per second |
+| `ue` with `peak` and `edge`, now | 8.1 s | 2866 / 3219 MHz | 301 / 544 W | 86 per second |
+| `game` with `vram`, now | 8.3 s | 3263 / 3333 MHz | 159 / 502 W | 14 per second |
+
+No run had a hang or a wrong value. The first-version run was ended early by closing its window.
+
+- **The first version made the load far too small.** Its tests sized themselves while the others were already running, so `ue` chose a scale of 0.04. Now each sizes itself alone, and `ue` chose 2.85, about the same as `peak` alone.
+- **Together, the voltage changes about nine times as often as with `peak` alone**, but the highest clock was 114 MHz lower. That fits the higher average power, though the cause was not tested separately.
+- So the two kinds of run stress different things, and cycle mode in the window uses both.
+- A swing is counted when the voltage reading turns back by at least 50 mV. Faster changes than the sensor shows are missed.

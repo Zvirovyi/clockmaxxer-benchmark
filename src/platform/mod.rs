@@ -8,6 +8,16 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+/// What the user did to the window since the last look.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Input {
+    Nothing,
+    Escape,
+    Closed,
+    /// The connection to the desktop is gone.
+    Lost,
+}
+
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Reading {
     pub clock: i32,     // MHz
