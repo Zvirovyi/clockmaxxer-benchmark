@@ -1,6 +1,6 @@
 # Results: one RX 9070 XT, 27-28 December 2026
 
-ASUS Radeon RX 9070 XT, Ryzen 7 9800X3D, Windows 11 26H2, Adrenalin 26.12.1. Every chip is different, so treat these as one example. Most settings were run once.
+ASUS Radeon RX 9070 XT, Ryzen 7 9800X3D, Windows 11 26H2, Adrenalin 26.12.1. Every chip is different, so treat these as one example. Most settings were run once. No undervolt has been tested so far.
 
 ## Maximum clock
 
