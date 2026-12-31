@@ -1,8 +1,0 @@
-<!doctype html><meta charset="utf-8"><title>clockmaxxer player</title>
-<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}video{width:100%;height:100%;object-fit:contain}
-#o{position:fixed;left:5%;top:35%;width:60%;height:120px;background:rgba(40,90,200,.45);border-radius:16px;display:none}</style>
-<video id="v" src="../logs/clip_h264_4k60.mp4" autoplay muted loop playsinline></video><div id="o"></div>
-<script>
-// A translucent panel appears every 3 s for 1.5 s, so Windows keeps moving the video between a display overlay and normal composition.
-const o=document.getElementById('o');setInterval(()=>{o.style.display='block';setTimeout(()=>o.style.display='none',1500)},3000);
-</script>

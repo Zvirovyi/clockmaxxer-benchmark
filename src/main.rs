@@ -116,15 +116,6 @@ struct RunArgs {
     /// End early, with a verdict, when standard input closes. Used by the GUI
     #[arg(long, hide = true)]
     stop_on_stdin: bool,
-    /// Windows: hardware video encode and decode
-    #[arg(long)]
-    video: bool,
-    /// Windows: record the main screen with the hardware encoder. The recording is deleted
-    #[arg(long)]
-    capture: bool,
-    /// Windows: play a video in Microsoft Edge on the second monitor, using a temporary profile
-    #[arg(long)]
-    second_screen: bool,
 }
 
 fn main() {
@@ -137,7 +128,6 @@ fn main() {
             inject_fault: a.inject_fault,
             force: a.force,
             stop_on_stdin: a.stop_on_stdin,
-            extras: launcher::Extras { video: a.video, capture: a.capture, second_screen: a.second_screen },
         }),
         Commands::Cycle { seconds, logs, force, stop_on_stdin } => launcher::run(&launcher::Options {
             plan: plan::Plan::Cycle,
@@ -147,7 +137,6 @@ fn main() {
             inject_fault: false,
             force,
             stop_on_stdin,
-            extras: launcher::Extras::default(),
         }),
         Commands::List => {
             tests::TESTS.iter().for_each(|t| println!("{:<11} {}", t.name, t.about));

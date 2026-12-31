@@ -119,7 +119,6 @@ fn prune(logs: &Path, keep: usize, bytes: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::launcher::Extras;
     use crate::plan::Plan;
 
     fn folder(name: &str) -> PathBuf {
@@ -140,7 +139,6 @@ mod tests {
             inject_fault: false,
             force: false,
             stop_on_stdin: false,
-            extras: Extras::default(),
         };
         let mut r = Record::create(&dir, &o, 60.0).unwrap();
         r.test(1, 1, &["ue".into(), "peak".into()]);

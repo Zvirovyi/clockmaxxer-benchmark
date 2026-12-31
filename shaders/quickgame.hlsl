@@ -1,5 +1,5 @@
 // entries: cs_6_5 CSRays, cs_6_5 CSFp16, cs_6_5 CSLds, cs_6_5 CSScalar, cs_6_5 CSHash, cs_6_5 CSPoison, cs_6_5 CSCompare, cs_6_5 CSFill, cs_6_5 CSCopyCheck, vs_6_5 VSMain, ps_6_5 PSMain
-// Same shaders as src\Dx12Omega2.cs, modes quick and game.
+// The tests quick and game.
 struct Push { uint iters, seed, mask, mode; };
 [[vk::push_constant]] Push pc;
 RaytracingAccelerationStructure tlas : register(t0);

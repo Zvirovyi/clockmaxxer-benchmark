@@ -39,7 +39,7 @@ Three real hangs in Rainbow Six Siege were confirmed from Windows kernel dumps o
 
 ## Vulkan compared with DirectX 12
 
-All results above came from the DirectX 12 version. On 28 December 2026 every test was ported to Vulkan and run once in both, 30 seconds each at stock settings. No run had a hang or a wrong value.
+All results above came from the DirectX 12 version, which has since been removed. The last commit that contains it, in `legacy/`, is 5ac268a. On 28 December 2026 every test was ported to Vulkan and run once in both, 30 seconds each at stock settings. No run had a hang or a wrong value.
 
 | Test | DirectX 12 | Vulkan |
 |---|---|---|

@@ -2,7 +2,6 @@
 logs/
 *.csv
 *_report.txt
-*.mp4
 GPU.LOCK
 
 # Crash dumps can contain fragments of memory: never commit them

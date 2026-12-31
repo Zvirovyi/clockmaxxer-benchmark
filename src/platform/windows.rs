@@ -6,7 +6,6 @@ use std::process::{Command, ExitStatus};
 use std::time::{Duration, SystemTime};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::Media::timeBeginPeriod;
-use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -212,7 +211,7 @@ impl Sensors {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Process {
     pub pid: u32,
-    /// As in .NET (100 ns since year 1, local time), because the DirectX 12 launcher shares the lock file.
+    /// 100 ns since 1601
     pub start: u64,
 }
 fn with_process<T>(pid: u32, f: impl FnOnce(HANDLE) -> Option<T>) -> Option<T> {
@@ -230,13 +229,12 @@ fn with_process<T>(pid: u32, f: impl FnOnce(HANDLE) -> Option<T>) -> Option<T> {
 impl Process {
     pub fn find(pid: u32) -> Option<Process> {
         with_process(pid, |p| unsafe {
-            let mut t: [FILETIME; 5] = std::mem::zeroed();
-            let [created, exited, kernel, user, local] = &mut t;
-            if GetProcessTimes(p, created, exited, kernel, user) == 0 || FileTimeToLocalFileTime(created, local) == 0 {
+            let mut t: [FILETIME; 4] = std::mem::zeroed();
+            let [created, exited, kernel, user] = &mut t;
+            if GetProcessTimes(p, created, exited, kernel, user) == 0 {
                 return None;
             }
-            let ticks = (local.dwHighDateTime as u64) << 32 | local.dwLowDateTime as u64;
-            Some(Process { pid, start: ticks + 504_911_232_000_000_000 })
+            Some(Process { pid, start: (created.dwHighDateTime as u64) << 32 | created.dwLowDateTime as u64 })
         })
     }
     pub fn exited(&self) -> bool {

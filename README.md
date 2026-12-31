@@ -97,13 +97,8 @@ This changes the load, not just its size. In one 8 second run each, `ue` with `p
 | `--inject-fault` | Self-test: must end with exit code 3 (`quick`, `game`) |
 | `--logs <folder>` | Another place for the reports |
 | `--force` | Starts even if a game is running |
-| `--video` | Windows: adds hardware video encode and decode |
-| `--capture` | Windows: records the main screen with the hardware encoder |
-| `--second-screen` | Windows: plays a video in Microsoft Edge on the second monitor, using a temporary profile |
 
 Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recorded in the last 24 hours, and `selftest` checks the Vulkan layer, window and sensors in under a second of GPU time.
-
-**Privacy:** `--capture` records whatever is on your main screen to a temporary file in `logs`. The file is deleted when it closes and is never sent anywhere.
 
 `--debug-layer` needs the Khronos validation layer. A layer installed by your distribution is used first, otherwise the copy that comes with Steam. Set `CLOCKMAXXER_LAYER_DIR` to use another one.
 
@@ -161,9 +156,6 @@ Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recor
 | `src/tests/` | One file per test or family of tests |
 | `gui/` | The window, a separate crate built with [gpui](https://www.gpui.rs) |
 | `shaders/` | Shader source, with the compiled files in `bin`. After changing one, run `clockmaxxer build-shaders --dxc <path>`, which needs [Microsoft's DXC](https://github.com/microsoft/DirectXShaderCompiler/releases), and build again |
-| `windows/` | Video, screen capture and second-monitor extras |
 | `docs/` | [Results](docs/RESULTS.md) |
-| `legacy/dx12/` | The DirectX 12 version that produced the first results. It still runs: `legacy\dx12\run.ps1` |
-| `legacy/` | First-generation tests, kept for reference |
 
 This project is not affiliated with AMD, Ubisoft, GSC Game World or Epic Games.

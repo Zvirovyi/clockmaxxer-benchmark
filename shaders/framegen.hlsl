@@ -89,7 +89,7 @@ Texture2D<float2> flow18 : register(t2);
     outTex[id.xy] = float4(0.5f * (a + b), 1.0f);
 }
 
-// Result check (not in the D3D12 version): got = t0, recomputed = t1. Every pass writes alpha 1 and the poison has alpha 0.
+// Result check: got = t0, recomputed = t1. Every pass writes alpha 1 and the poison has alpha 0.
 RWStructuredBuffer<uint> counts : register(u1); // per slot: wrong pixels, compared pixels
 [numthreads(8, 8, 1)] void CSCompare(uint3 id : SV_DispatchThreadID)
 {

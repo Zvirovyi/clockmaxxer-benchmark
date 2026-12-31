@@ -29,19 +29,6 @@ pub struct Options {
     pub force: bool,
     /// Ends the run early, with a verdict, when standard input closes.
     pub stop_on_stdin: bool,
-    pub extras: Extras,
-}
-/// Windows only: extra load from the scripts in `windows`.
-#[derive(Default, Clone, Copy)]
-pub struct Extras {
-    pub video: bool,
-    pub capture: bool,
-    pub second_screen: bool,
-}
-impl Extras {
-    fn any(&self) -> bool {
-        self.video || self.capture || self.second_screen
-    }
 }
 
 /// The repository this program was built in, if it is still there.
@@ -86,7 +73,6 @@ fn open_locked(path: &Path) -> Result<File, Busy> {
         Err(fs::TryLockError::Error(e)) => Err(Busy::Error(format!("cannot lock {}: {e}", path.display()))),
     }
 }
-/// The DirectX 12 launcher in `legacy` uses the same file in the same way.
 #[cfg(windows)]
 fn open_locked(path: &Path) -> Result<File, Busy> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -297,16 +283,6 @@ impl Run {
             sleep(Duration::from_millis(20));
         }
     }
-    fn script(&self, name: &str) -> std::io::Result<Command> {
-        let root = repository().ok_or_else(|| std::io::Error::other("the windows folder of the repository is needed"))?;
-        let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(root.join("windows").join(name));
-        Ok(c)
-    }
-    fn second_screen(&self, action: &str) -> std::io::Result<bool> {
-        let mut c = self.script("second-screen.ps1")?;
-        Ok(c.args(["-Action", action, "-Dir"]).arg(&self.logs).status()?.success())
-    }
 
     /// Waits for the newest test. Goes on without it if it, or the main test, ends early or takes too long.
     fn wait_until_ready(&mut self) {
@@ -328,7 +304,7 @@ impl Run {
     }
 
     /// Runs one test, with those next to it, and checks for hangs. Returns the worst result. True = something did not end in time.
-    fn test(&mut self, o: &Options, tests: &[String], seconds: f64) -> (i32, bool) {
+    fn test(&mut self, tests: &[String], seconds: f64) -> (i32, bool) {
         let start = SystemTime::now();
         self.parts.clear();
         self.meet = (tests.len() > 1).then(|| self.logs.join(format!(".meet-{}", std::process::id())));
@@ -338,13 +314,10 @@ impl Run {
             println!("Cannot create {}: {e}", m.display());
             return (code::ERROR, false);
         }
-        let (mut codes, stuck) = self.parts(o, tests, seconds).unwrap_or_else(|e| {
+        let (mut codes, stuck) = self.parts(tests, seconds).unwrap_or_else(|e| {
             println!("LAUNCHER ERROR: {e}");
             (vec![code::ERROR], false)
         });
-        if o.extras.second_screen {
-            let _ = self.second_screen("stop");
-        }
         if let Some(m) = &self.meet {
             let _ = fs::remove_dir_all(m);
         }
@@ -376,12 +349,9 @@ impl Run {
     }
 
     /// Starts everything and collects one exit code per process. True = something did not end in time.
-    fn parts(&mut self, o: &Options, tests: &[String], seconds: f64) -> std::io::Result<(Vec<i32>, bool)> {
+    fn parts(&mut self, tests: &[String], seconds: f64) -> std::io::Result<(Vec<i32>, bool)> {
         // Side loads end with the main test.
         let side = Duration::from_secs(40);
-        if o.extras.second_screen && !self.second_screen("start")? {
-            return Ok((vec![code::ERROR], false));
-        }
         let main = self.start_test(&tests[0], seconds, std::process::id(), Duration::from_secs_f64(seconds + 120.0))?;
         // One after another, so that each sizes its load alone. Then all start at the same moment.
         if self.meet.is_some() {
@@ -397,16 +367,6 @@ impl Run {
         if let Some(m) = &self.meet {
             fs::write(meet::go(m), "")?;
             println!("All tests are ready and start together");
-        }
-        for (on, name) in [(o.extras.video, "video"), (o.extras.capture, "capture")] {
-            if on {
-                let mut c = self.script(&format!("{name}.ps1"))?;
-                c.args(["-Seconds", "200", "-ParentPid", &main.to_string(), "-Dir"]).arg(&self.logs);
-                self.start(name, c, side)?;
-            }
-        }
-        if o.extras.second_screen && wait(&mut self.parts[0].child, Duration::from_secs(12)).is_none() {
-            self.second_screen("usage")?;
         }
         self.wait_for_main();
         let (mut codes, mut stuck) = (Vec::new(), false);
@@ -453,10 +413,6 @@ fn verdict_so_far(code: i32, asked: bool, last: bool) -> Option<i32> {
 }
 
 pub fn run(o: &Options) -> i32 {
-    if !cfg!(windows) && o.extras.any() {
-        println!("--video, --capture and --second-screen only work on Windows.");
-        return code::ERROR;
-    }
     if let Plan::Custom(names) = &o.plan {
         for name in names {
             if tests::find(name).is_none() {
@@ -521,7 +477,7 @@ pub fn run(o: &Options) -> i32 {
         if let Some(r) = &mut run.record {
             r.test(number, now.round, &now.tests);
         }
-        let (code, stuck) = run.test(o, &now.tests, seconds);
+        let (code, stuck) = run.test(&now.tests, seconds);
         if let Some(r) = &mut run.record {
             r.done(number, code);
         }
