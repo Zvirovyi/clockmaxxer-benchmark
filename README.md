@@ -55,6 +55,21 @@ Sensor readings, frame times and the current phase are written to `logs` during 
 
 When a new run starts, the oldest are deleted so that at most 50 stay, or fewer if their files take more than 2 GB. A run counts as one, however many tests it has, and is deleted with all its files. The newest run and the last one that was cut off are always kept. Logs without a `run_` file, from older versions, are never deleted.
 
+### Releases
+
+GitHub builds the benchmark and the window for Linux and Windows when a version tag is pushed, and attaches both archives to a release of that name:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The unit tests run first, and nothing is published if they or a build fail on either system. To try the builds without a release, start **Release** by hand on the repository's Actions page. The archives are then at the bottom of that run's page.
+
+- Keep the two programs from an archive in one folder, because the window starts the benchmark next to it. `logs` is created in the folder they are started from.
+- The Linux programs need glibc 2.39 or later (Ubuntu 24.04, Fedora 40), and the window also `libxkbcommon` and `libxkbcommon-x11`.
+- The programs are not signed, so Windows may warn about them, and Smart App Control may block them.
+
 ### Requirements
 
 - A graphics card and driver with Vulkan 1.3. `quick`, `game`, `ue`, `edge` and `peak` also need ray tracing, and `raster` needs mesh shaders
@@ -135,7 +150,7 @@ Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recor
 
 ## Known limits
 
-- **The Rust version has not been run on Windows yet.** The changes for Esc have not even been compiled for Windows. The code before them passed the compiler checks, and the tests are the same code as on Linux. The window, sensors, hang check and the three Windows-only options are the parts to check first.
+- **The Rust version has not been run on Windows yet.** The code of both programs passes the compiler checks for Windows, and the tests are the same code as on Linux. The window, sensors and hang check are the parts to check first.
 - The window (`cargo gui`) has only been built and used on Linux.
 - `ue`, `edge` and `peak` check fixed test calculations, not the rendered image.
 - On Windows, a run that was cut off is found too, but the window cannot tell whether the PC was restarted.
@@ -154,6 +169,7 @@ Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recor
 | `src/record.rs` | The file of a run: its tests, and whether it was cut off |
 | `src/platform/` | Window, sensors, processes and hang records, for each system |
 | `src/tests/` | One file per test or family of tests |
+| `.github/` | The release build, and the script that collects the license notices of the libraries |
 | `gui/` | The window, a separate crate built with [gpui](https://www.gpui.rs) |
 | `shaders/` | Shader source, with the compiled files in `bin`. After changing one, run `clockmaxxer build-shaders --dxc <path>`, which needs [Microsoft's DXC](https://github.com/microsoft/DirectXShaderCompiler/releases), and build again |
 | `docs/` | [Results](docs/RESULTS.md) |
