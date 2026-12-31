@@ -46,7 +46,8 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libfontconfig-dev libfreetype-dev
 
       - name: Unit tests
-        run: cargo test --locked --workspace
+        # One at a time: in parallel, tests that start programs sometimes fail
+        run: cargo test --locked --workspace -- --test-threads=1
 
       - name: Build
         run: cargo build --release --locked --workspace
