@@ -96,6 +96,7 @@ pub struct Host {
     pub gpu: Gpu,
     window: Option<Window>,
     pub seconds: f64,
+    power_limit: Option<i32>, // see `Sensors::power_limit`
     start: Instant,
     end: AtomicU64,  // seconds as f64 bits, 0 = no limit yet
     beat: AtomicU64, // the same: when the test last reported progress
@@ -145,8 +146,9 @@ impl Host {
             not_run: None,
             display_lost: false,
         };
-        let sensors = Sensors::open(gpu.pci.as_deref()).filter(|s| s.read().is_some());
+        let sensors = Sensors::open(gpu.vendor, gpu.pci.as_deref()).filter(|s| s.read().is_some());
         let host = Host {
+            power_limit: sensors.as_ref().and_then(|s| s.power_limit()),
             gpu,
             window,
             seconds: o.seconds.clamp(5.0, 180.0),
@@ -331,6 +333,17 @@ impl Host {
         if n == 0 { 0.0 } else { sum as f64 / n as f64 }
     }
 
+    /// Power levels for this card, from ones made for the RX 9070 XT.
+    pub fn power_levels<const N: usize>(&self, made_for: [i32; N]) -> [i32; N] {
+        if let Some(limit) = self.power_limit {
+            self.note(format!("Power levels : adapted to the power limit of {limit} W"));
+        }
+        if self.recent_power(5.0) == 0.0 {
+            self.note("Power levels : not held, because there are no power readings");
+        }
+        made_for.map(|w| scaled(w, self.power_limit))
+    }
+
     // ---- results --------------------------------------------------------------------------------
 
     /// Prints a line and adds it to the report.
@@ -426,6 +439,13 @@ impl Host {
         println!("{t}\nVULKAN RESULT: {verdict}");
         code
     }
+}
+
+/// Power limit of the card the levels were made for: AMD's figure for the RX 9070 XT, in watts.
+const REFERENCE_LIMIT: i32 = 304;
+/// The same share of another card's power limit.
+fn scaled(watt: i32, limit: Option<i32>) -> i32 {
+    limit.map_or(watt, |l| (watt as f64 * l as f64 / REFERENCE_LIMIT as f64).round() as i32)
 }
 
 /// Start of the names of the log files of a test that starts now.
@@ -532,7 +552,7 @@ pub fn run(o: &Options, view: View, test: TestFn) -> i32 {
         o.name,
         h.gpu.name,
         h.gpu.driver,
-        sensors.as_ref().map_or("unavailable", |s| s.name.as_str()),
+        sensors.as_ref().map_or("unavailable", |s| s.name()),
         if h.gpu.validating() { " | validation on" } else { "" },
         if h.gpu.has_swapchain() {
             let s = h.gpu.swap();
@@ -573,6 +593,12 @@ pub fn run(o: &Options, view: View, test: TestFn) -> i32 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn power_levels_follow_the_limit() {
+        assert_eq!(scaled(290, None), 290);
+        assert_eq!([290, 200, 110].map(|w| scaled(w, Some(304))), [290, 200, 110]);
+        assert_eq!([290, 200, 110].map(|w| scaled(w, Some(152))), [145, 100, 55]);
+    }
     #[test]
     fn table_groups_by_phase() {
         let s = |time, phase: &str, clock, watt| Sample {

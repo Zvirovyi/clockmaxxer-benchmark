@@ -780,7 +780,7 @@ impl Governor {
 /// particle explosions on top.
 pub fn edge(h: &'static Host) -> Result {
     let mut e = Engine::start(h)?;
-    let watts = [290, 270, 250, 230, 200];
+    let watts = h.power_levels([290, 270, 250, 230, 200]);
     let block = h.seconds / watts.len() as f64;
     let start = h.now();
     let mut rng = Random::new(9070);
@@ -821,7 +821,7 @@ pub fn edge(h: &'static Host) -> Result {
 /// resolution with power steered to a low target; then full 4K frames and explosions land while the clock is at its peak.
 pub fn peak(h: &'static Host) -> Result {
     let mut e = Engine::start(h)?;
-    let watts = [110, 125, 145, 170];
+    let watts = h.power_levels([110, 125, 145, 170]);
     let block = h.seconds / watts.len() as f64;
     let start = h.now();
     let mut rng = Random::new(9070);

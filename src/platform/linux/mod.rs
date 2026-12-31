@@ -1,7 +1,7 @@
 mod wayland;
 mod x11;
 
-use super::{GAMES, Hangs, Input, LocalTime, Reading};
+use super::{GAMES, Hangs, Input, LocalTime, Reading, nvidia};
 use crate::error::Result;
 use ash::{khr, vk};
 use std::ffi::CStr;
@@ -72,7 +72,7 @@ impl Window {
 // ---- sensors ------------------------------------------------------------------------------------
 
 /// AMD: files of the amdgpu driver under /sys.
-pub struct Sensors {
+pub struct AmdSensors {
     pub name: String,
     clock: Option<PathBuf>,
     mem_clock: Option<PathBuf>,
@@ -84,9 +84,9 @@ pub struct Sensors {
 fn text(p: &Path) -> Option<String> {
     Some(fs::read_to_string(p).ok()?.trim().to_string())
 }
-impl Sensors {
+impl AmdSensors {
     /// `pci`: address of the GPU under test. Without it, the card with the most video memory is used.
-    pub fn open(pci: Option<&str>) -> Option<Sensors> {
+    pub fn open(pci: Option<&str>) -> Option<AmdSensors> {
         let dev = match pci {
             Some(p) => Path::new("/sys/bus/pci/devices").join(p),
             None => fs::read_dir("/sys/class/drm")
@@ -99,7 +99,7 @@ impl Sensors {
         };
         Self::at(&dev)
     }
-    fn at(dev: &Path) -> Option<Sensors> {
+    fn at(dev: &Path) -> Option<AmdSensors> {
         let hw = fs::read_dir(dev.join("hwmon")).ok()?.flatten().map(|e| e.path()).next()?;
         if text(&hw.join("name"))? != "amdgpu" {
             return None;
@@ -112,7 +112,7 @@ impl Sensors {
                 .map(|f| hw.join(f))
                 .find(|p| text(p).is_some())
         };
-        Some(Sensors {
+        Some(AmdSensors {
             name: format!("amdgpu {}", dev.display()),
             clock: input("freq", "sclk", &["input"]),
             mem_clock: input("freq", "mclk", &["input"]),
@@ -193,6 +193,7 @@ pub fn exit_reason(s: ExitStatus) -> String {
 
 // ---- system -------------------------------------------------------------------------------------
 
+/// AMD
 fn is_hang(line: &str) -> bool {
     let l = line.to_lowercase();
     let ring_timeout = l.find("ring ").is_some_and(|i| l[i..].contains(" timeout"));
@@ -215,7 +216,7 @@ pub fn hangs_since(since: SystemTime) -> Hangs {
         Ok(_) => {}
     }
     match journal(&["--since", &format!("@{at}")]) {
-        Ok(o) => Hangs::Known(o.lines().filter(|l| is_hang(l)).map(String::from).collect()),
+        Ok(o) => Hangs::Known(o.lines().filter(|l| is_hang(l) || nvidia::is_hang(l)).map(String::from).collect()),
         Err(e) => Hangs::Unknown(e.to_string()),
     }
 }
@@ -315,7 +316,7 @@ mod tests {
             fs::write(hw.join(f), format!("{v}\n")).unwrap();
         }
         fs::write(dev.join("gpu_busy_percent"), "99\n").unwrap();
-        let r = Sensors::at(&dev).unwrap().read().unwrap();
+        let r = AmdSensors::at(&dev).unwrap().read().unwrap();
         fs::remove_dir_all(&dev).unwrap();
         assert_eq!((r.clock, r.mem_clock, r.millivolt, r.watt, r.hot, r.busy), (3331, 772, 1180, 317, 88, 99));
     }

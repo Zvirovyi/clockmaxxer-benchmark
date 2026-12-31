@@ -174,6 +174,8 @@ pub struct Gpu {
     queues: Vec<Queue>,
     pub name: String,
     pub driver: String,
+    /// PCI vendor ID
+    pub vendor: u32,
     /// "0000:03:00.0", used to find the sensors of the same card.
     pub pci: Option<String>,
     pub timestamp_ns: f64,
@@ -331,6 +333,7 @@ impl Gpu {
             queues,
             name,
             driver,
+            vendor: unsafe { instance.get_physical_device_properties(pd) }.vendor_id,
             pci,
             timestamp_ns,
             graphics: Q(plan.graphics),
@@ -546,7 +549,8 @@ impl Gpu {
         unsafe { self.dev.create_sampler(&info, None) }.at("vkCreateSampler")
     }
 
-    fn budgets(&self) -> Vec<(bool, u64, u64)> {
+    /// For each heap: whether it is GPU memory, its size, bytes used and bytes available.
+    fn budgets(&self) -> Vec<(bool, u64, u64, u64)> {
         let mut b = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
         let mut p = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut b);
         unsafe { self.instance.get_physical_device_memory_properties2(self.pd, &mut p) };
@@ -555,16 +559,17 @@ impl Gpu {
             .memory_heaps_as_slice()
             .iter()
             .enumerate()
-            .map(|(i, h)| (h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL), b.heap_usage[i], b.heap_budget[i]))
+            .map(|(i, h)| (h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL), h.size, b.heap_usage[i], b.heap_budget[i]))
             .collect()
     }
-    /// Bytes used by and available to this process in GPU memory. (0, 0) without VK_EXT_memory_budget.
+    /// Bytes used by and available to this process in GPU memory. (0, 0) without VK_EXT_memory_budget. Counts the largest heap:
+    /// without Resizable BAR, some drivers list the part that the CPU can reach as a small one of its own.
     pub fn budget(&self) -> (u64, u64) {
-        self.budgets().iter().filter(|h| h.0).map(|h| (h.1, h.2)).max_by_key(|h| h.1).unwrap_or((0, 0))
+        self.budgets().iter().filter(|h| h.0).max_by_key(|h| h.1).map_or((0, 0), |h| (h.2, h.3))
     }
     /// Budget of the largest heap in system memory. 0 = none.
     pub fn system_budget(&self) -> u64 {
-        self.budgets().iter().filter(|h| !h.0).map(|h| h.2).max().unwrap_or(0)
+        self.budgets().iter().filter(|h| !h.0).map(|h| h.3).max().unwrap_or(0)
     }
 
     const VRAM_USAGE: BU =
@@ -916,7 +921,8 @@ impl QueuePlan {
     fn new(families: &[vk::QueueFamilyProperties]) -> Result<QueuePlan> {
         use vk::QueueFlags as QF;
         let main = QF::GRAPHICS | QF::COMPUTE | QF::TRANSFER;
-        let video = QF::VIDEO_DECODE_KHR | QF::from_raw(0x40); // encode
+        // Encoding, and NVIDIA's optical flow
+        let video = QF::VIDEO_DECODE_KHR | QF::from_raw(0x40) | QF::from_raw(0x100);
         let find = |test: &dyn Fn(QF) -> bool| {
             families.iter().position(|f| f.queue_count > 0 && test(f.queue_flags)).map(|i| i as u32)
         };
@@ -986,6 +992,27 @@ mod tests {
             QueuePlan::new(&[family(gct, 1), family(QF::COMPUTE | QF::TRANSFER, 2), family(QF::TRANSFER, 1)]).unwrap();
         assert_eq!(p.queues[p.transfer].0, 2);
         assert_eq!(p.counts[&1], 2);
+    }
+    #[test]
+    fn nvidia_copies_on_its_transfer_queue() {
+        let ct = QF::COMPUTE | QF::TRANSFER;
+        // The order of the driver, and with optical flow first
+        for flow_first in [false, true] {
+            let mut f = vec![
+                family(QF::GRAPHICS | ct, 16),
+                family(QF::TRANSFER, 2),
+                family(ct, 8),
+                family(QF::VIDEO_DECODE_KHR | QF::TRANSFER, 1),
+                family(QF::from_raw(0x40) | QF::TRANSFER, 1),
+                family(QF::from_raw(0x100) | QF::TRANSFER, 1),
+            ];
+            if flow_first {
+                f.swap(1, 5);
+            }
+            let p = QueuePlan::new(&f).unwrap();
+            assert_eq!(p.queues[p.transfer].0, if flow_first { 5 } else { 1 });
+            assert_eq!((p.queues[p.compute].0, p.queues[p.compute_high].1), (2, 1));
+        }
     }
     #[test]
     fn one_queue_for_everything_works() {

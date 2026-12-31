@@ -49,11 +49,11 @@ pub fn run(validate: bool, show: Show) -> i32 {
     let names = [g.graphics, g.compute, g.compute_high, g.transfer].map(|q| g.queue_name(q));
     println!("  queues: {}", names.join(", "));
     let mut checks = Checks::default();
-    let sensors = crate::platform::Sensors::open(g.pci.as_deref());
+    let sensors = crate::platform::Sensors::open(g.vendor, g.pci.as_deref());
     let reading = sensors.as_ref().and_then(|s| s.read());
     let detail = match (&sensors, reading) {
-        (Some(s), Some(r)) => format!("{}: {} MHz, {} mV, {} W, {} C", s.name, r.clock, r.millivolt, r.watt, r.hot),
-        _ => "unavailable (AMD only); tests still run".into(),
+        (Some(s), Some(r)) => format!("{}: {} MHz, {} mV, {} W, {} C", s.name(), r.clock, r.millivolt, r.watt, r.hot),
+        _ => "unavailable (needs the driver of AMD or NVIDIA); tests still run".into(),
     };
     println!("  {:<30} {}  {detail}", "sensors", if reading.is_some() { "OK  " } else { "none" });
 

@@ -33,7 +33,7 @@ When a new run starts, the oldest are deleted so that at most 50 stay, or fewer 
 
 ## What each test needs
 
-A graphics card and driver with Vulkan 1.3. `quick`, `game`, `ue`, `edge` and `peak` also need ray tracing, and `raster` needs mesh shaders. The cycle uses all of these. Clock, voltage and power readings need an AMD card.
+A graphics card and driver with Vulkan 1.3. `quick`, `game`, `ue`, `edge` and `peak` also need ray tracing, and `raster` needs mesh shaders. The cycle uses all of these. Sensor readings need an AMD card, or an NVIDIA card with NVIDIA's own driver.
 
 ## Tests
 
@@ -43,7 +43,7 @@ Pick one with `clockmaxxer run <test>`. Add others next to it with `--side-load 
 |---|---|
 | `peak` | Holds the highest clock at low power, then hits it with full 4K frames and explosions |
 | `ue` | A UE5-style 4K frame: indirect draws, 64-bit atomics, ray-traced GI, async post-processing, texture streaming |
-| `edge` | The same frame held at set power levels from 290 W down to 200 W |
+| `edge` | The same frame held at set power levels from 290 W down to 200 W. On NVIDIA cards they [follow the power limit](#nvidia-cards) |
 | `quick`, `game` | Boost and idle slams; `game` adds shader-compile and video memory bursts |
 | `peakclock` | The smallest one: a tiny job holds the clock, full-GPU bursts land on it |
 | `clockmax` | Rapid load bursts at maximum clock, with result checks |
@@ -96,6 +96,20 @@ Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recor
 - It will not start while Rainbow Six Siege, Stalker 2 or Stellar Blade is running. Other games are not detected.
 - It never changes driver, clock or system settings. Set offsets yourself.
 
+## NVIDIA cards
+
+None of this has been run on an NVIDIA card yet. To check the basics first, run `clockmaxxer selftest`: it shows the sensor readings and puts almost no load on the card.
+
+- **Sensors** come from NVML, a library of NVIDIA's driver, on Linux and Windows. With the open Nouveau and NVK drivers there are no readings, but the tests can still run.
+- **Voltage** comes from a call that NVIDIA does not document. If a driver does not answer it, the voltage is shown as 0 and everything else still works.
+- **Temperature** is that of the GPU as a whole. On AMD cards it is the hotspot, which is higher, so the two cannot be compared. The column in the log files is called `HotspotTempC` for both.
+- **Power levels:** `peak` and `edge` hold levels made for the RX 9070 XT and its 304 W limit. On NVIDIA cards they are the same share of the power limit in force. With a 200 W limit, for example, `edge` goes from 191 W down to 132 W. On AMD cards the levels are fixed.
+- **Hang check on Linux:** it looks for the errors ("Xid") that NVIDIA's driver writes to the kernel log when the GPU stops, faults or drops off the bus. Error 45 is left out, because it is also logged when a program is ended by force. Another program can cause some of the same errors, so look at the lines it prints.
+- **Hang check on Windows:** it uses the records of Windows itself, which do not depend on the make of the card.
+- **Clock counts:** the reports count readings and hits at 3300 MHz or more, a mark chosen for the RX 9070 XT. Few NVIDIA cards get there, so expect 0.
+- **`raster`** compares images bit by bit. Whether NVIDIA's driver draws identical frames identically is not known. If it reports wrong results at stock settings, suspect the test, not the card.
+- **Shader cache:** on Linux it is turned off with `__GL_SHADER_DISK_CACHE=0`. NVIDIA describes that setting for OpenGL only, so with Vulkan the shader-compile bursts may only work on the first run.
+
 ## Linux notes
 
 - Wayland needs `libwayland-client.so.0`, X11 needs `libxcb.so.1`, and both need `libvulkan.so.1`.
@@ -111,6 +125,7 @@ Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recor
 ## Known limits
 
 - **The Rust version has not been run on Windows yet.** The code of both programs passes the compiler checks for Windows, and the tests are the same code as on Linux. The window, sensors and hang check are the parts to check first.
+- **No NVIDIA card has been tested yet.** See [NVIDIA cards](#nvidia-cards).
 - **No undervolted card has been tested yet**, so it is not known which test finds an unstable undervolt first, or how reliably.
 - No test uses the AI hardware of the card, as FSR 4 does.
 - `ue`, `edge` and `peak` check fixed test calculations, not the rendered image.

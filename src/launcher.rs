@@ -187,10 +187,11 @@ pub fn list_hangs() -> i32 {
     code::OK
 }
 
-/// Settings of Mesa's drivers for one test.
-fn mesa_environment(test: &str, radv_debug: Option<String>) -> Vec<(&'static str, String)> {
+/// Settings of the Linux drivers for one test.
+fn driver_environment(test: &str, radv_debug: Option<String>) -> Vec<(&'static str, String)> {
     // Mesa keeps compiled shaders on disk. Then the tests that load the shader compiler would only do so on their first run.
-    let mut env = vec![("MESA_SHADER_CACHE_DISABLE", "true".to_string())];
+    // NVIDIA's driver does the same. Its manual describes the setting for OpenGL only.
+    let mut env = vec![("MESA_SHADER_CACHE_DISABLE", "true".to_string()), ("__GL_SHADER_DISK_CACHE", "0".to_string())];
     // `raster` compares whole images bit by bit. With primitive binning, RADV (seen with Mesa 26.3.3 on an RX 9070 XT) draws a
     // few edge pixels differently in about 1 of 500 identical frames, even when nothing else runs. That is not a wrong result.
     if test == "raster" {
@@ -242,7 +243,7 @@ impl Run {
         let stem = log_stem(name);
         c.arg(&self.logs).arg("--stem").arg(&stem).envs(self.env.iter().map(|(k, v)| (k, v)));
         if cfg!(target_os = "linux") {
-            c.envs(mesa_environment(name, std::env::var("RADV_DEBUG").ok()));
+            c.envs(driver_environment(name, std::env::var("RADV_DEBUG").ok()));
         }
         // With several tests, Esc in the window of one of them has to end all.
         let stoppable = self.parts.is_empty() && (self.stop_on_stdin || self.meet.is_some());
@@ -559,7 +560,7 @@ mod launcher_tests {
     #[test]
     fn only_raster_changes_the_driver() {
         let radv = |test, own: Option<&str>| {
-            mesa_environment(test, own.map(String::from)).into_iter().find(|e| e.0 == "RADV_DEBUG").map(|e| e.1)
+            driver_environment(test, own.map(String::from)).into_iter().find(|e| e.0 == "RADV_DEBUG").map(|e| e.1)
         };
         assert_eq!(radv("ue", Some("nodcc")), None);
         assert_eq!(radv("raster", None).as_deref(), Some("nobinning"));

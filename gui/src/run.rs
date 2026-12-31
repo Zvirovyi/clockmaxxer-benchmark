@@ -56,7 +56,7 @@ pub fn logs_folder(program: &Path) -> Option<PathBuf> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Sample {
     pub time: f32,
-    /// Clock in MHz, voltage in mV, power in W, hotspot in degrees C
+    /// Clock in MHz, voltage in mV, power in W, temperature in degrees C
     pub values: [f32; 4],
 }
 /// One line of the telemetry file: time, phase, clock, memory clock, activity, voltage, power, hotspot.

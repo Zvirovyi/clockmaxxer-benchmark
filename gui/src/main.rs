@@ -37,7 +37,7 @@ const METRICS: [Metric; 4] = [
     Metric { name: "Core clock", unit: "MHz", low: 0.0, high: 4000.0, step: 1000.0, least: 40.0 },
     Metric { name: "Core voltage", unit: "mV", low: 0.0, high: 1200.0, step: 400.0, least: 40.0 },
     Metric { name: "Board power", unit: "W", low: 0.0, high: 400.0, step: 200.0, least: 40.0 },
-    Metric { name: "Hotspot", unit: "°C", low: 20.0, high: 100.0, step: 20.0, least: 8.0 },
+    Metric { name: "Temperature", unit: "°C", low: 20.0, high: 100.0, step: 20.0, least: 8.0 },
 ];
 const LOG_LINES: usize = 400;
 const REDRAW: Duration = Duration::from_millis(500);

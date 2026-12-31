@@ -1,4 +1,4 @@
-//! Vulkan stress tests for AMD Radeon cards.
+//! Vulkan stress tests for AMD and NVIDIA graphics cards.
 //! WARNING: this deliberately stresses the GPU and may hang the driver. Close games and save work first.
 mod build_shaders;
 mod error;
@@ -18,7 +18,7 @@ mod tests;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
-/// Vulkan stress tests for AMD Radeon cards.
+/// Vulkan stress tests for AMD and NVIDIA graphics cards.
 ///
 /// WARNING: this can hang the graphics driver or restart the PC. Close games and save your work first.
 #[derive(Parser)]

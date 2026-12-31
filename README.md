@@ -1,6 +1,6 @@
 # Clockmaxxer
 
-A stress test for AMD Radeon graphics cards, made to find undervolts and overclocks that are not stable. For Linux and Windows.
+A stress test for AMD Radeon and NVIDIA GeForce graphics cards, made to find undervolts and overclocks that are not stable. For Linux and Windows.
 
 Many stress tests put a constant, heavy load on the card. That lowers its clock, so the highest clocks are hardly tested. Clockmaxxer pushes the clock as high as it will go and then hits the card with sudden heavy work, as games do. It reports driver hangs, stalls and wrong calculation results.
 
@@ -9,6 +9,7 @@ Many stress tests put a constant, heavy load on the card. That lowers its clock,
 ## What to expect
 
 - It has only been run on one card model, the Radeon RX 9070 XT, and this version only at stock settings under Linux. Other cards may work, but are untested.
+- **NVIDIA support has never been run on an NVIDIA card.** The sensors, the hang check and the power levels were tried only with a stand-in for its driver. The [guide](https://github.com/Zvirovyi/clockmaxxer-benchmark/blob/main/docs/GUIDE.md#nvidia-cards) says what differs.
 - **It has not been shown to catch a bad undervolt yet.** The design aims at that, but no undervolted card has been tested with it. If it finds yours, or misses it, [please report it](https://github.com/Zvirovyi/clockmaxxer-benchmark/issues).
 - **The Windows version has never been run.** Its code passes the compiler checks. The Windows measurements in the results come from an older version.
 - A clean run is no proof that a setting is stable. No test uses the AI hardware that FSR 4 needs, for example, so try your games as well.
@@ -21,7 +22,7 @@ Get the archive for your system from [Releases](https://github.com/Zvirovyi/cloc
 
 **Windows 11:** start `clockmaxxer-gui.exe`. The programs are not signed, so Windows may warn about them, and Smart App Control may block them.
 
-Your card and driver need Vulkan 1.3, and ray tracing and mesh shaders for the full cycle. Clock, voltage, power and temperature are only shown for AMD cards.
+Your card and driver need Vulkan 1.3, and ray tracing and mesh shaders for the full cycle. Clock, voltage, power and temperature are shown for AMD and NVIDIA cards. NVIDIA cards need NVIDIA's own driver.
 
 You can also [build it yourself](https://github.com/Zvirovyi/clockmaxxer-benchmark/blob/main/docs/DEVELOPMENT.md).
 
@@ -76,4 +77,4 @@ On Windows the program is `clockmaxxer.exe`. The [guide](https://github.com/Zvir
 
 [MIT](https://github.com/Zvirovyi/clockmaxxer-benchmark/blob/main/LICENSE). The libraries it uses have their own licenses, which come with each download.
 
-This project is not affiliated with AMD or with the makers of any game or engine it names. The tests imitate kinds of game load and contain no game code or files.
+This project is not affiliated with AMD, NVIDIA or with the makers of any game or engine it names. The tests imitate kinds of game load and contain no game code or files.

@@ -38,6 +38,8 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
+A tag with a hyphen, such as `v0.1.1-test`, makes a pre-release for testing. The last normal release stays the latest one.
+
 The unit tests run first, and nothing is published if they or a build fail on either system. To try the builds without a release, start **Release** by hand on the repository's Actions page. The archives are then at the bottom of that run's page.
 
 The Linux programs need the glibc of the system they are built on or a later one, which is 2.39 for now. `clockmaxxer host` runs a test without the safety checks. It is only meant for the launcher.
@@ -51,7 +53,7 @@ The Linux programs need the glibc of the system they are built on or a later one
 | `src/host.rs` | What a test runs in: time, sensors, checks, report |
 | `src/plan.rs` | The tests of a cycle |
 | `src/record.rs` | The file of a run: its tests, and whether it was cut off |
-| `src/platform/` | Window, sensors, processes and hang records, for each system |
+| `src/platform/` | Window, sensors, processes and hang records, for each system. `nvidia.rs` is for NVIDIA cards on both |
 | `src/tests/` | One file per test or family of tests |
 | `.github/` | The release build, and the script that collects the license notices of the libraries |
 | `gui/` | The window, a separate crate built with [gpui](https://www.gpui.rs) |

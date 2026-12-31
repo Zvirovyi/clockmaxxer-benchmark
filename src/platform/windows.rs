@@ -144,16 +144,16 @@ unsafe extern "C" fn adl_malloc(n: c_int) -> *mut c_void {
     Box::leak(vec![0u64; (n.max(0) as usize).div_ceil(8)].into_boxed_slice()).as_mut_ptr().cast()
 }
 
-pub struct Sensors {
+pub struct AmdSensors {
     pub name: String,
     context: AdlContext,
     adapter: c_int,
     query: AdlQuery,
 }
-unsafe impl Send for Sensors {} // used by one thread at a time
-impl Sensors {
+unsafe impl Send for AmdSensors {} // used by one thread at a time
+impl AmdSensors {
     /// `pci`: address of the GPU under test, as "0000:03:00.0".
-    pub fn open(pci: Option<&str>) -> Option<Sensors> {
+    pub fn open(pci: Option<&str>) -> Option<AmdSensors> {
         let bus = pci.and_then(|p| c_int::from_str_radix(p.split(':').nth(1)?, 16).ok());
         unsafe {
             let lib = LoadLibraryW(wide("atiadlxx.dll").as_ptr());
@@ -184,7 +184,7 @@ impl Sensors {
                 .find(|a| bus == Some(a.bus))
                 .or_else(|| list.iter().find(present))?;
             let name = CStr::from_ptr(a.name.as_ptr()).to_string_lossy().into_owned();
-            Some(Sensors { name, context, adapter: a.index, query })
+            Some(AmdSensors { name, context, adapter: a.index, query })
         }
     }
     pub fn read(&self) -> Option<Reading> {
@@ -298,7 +298,7 @@ Get-WinEvent -FilterHashtable @{{ LogName = 'Application'; ProviderName = 'Windo
 
 pub fn system_info() -> String {
     let script = r#"$h = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers').HwSchMode
-$d = (Get-CimInstance Win32_VideoController | Where-Object Name -match 'Radeon RX').DriverVersion
+$d = (Get-CimInstance Win32_VideoController | Where-Object Name -match 'Radeon RX|NVIDIA' | ForEach-Object { "$($_.Name) $($_.DriverVersion)" }) -join ', '
 "Driver $d | HwSchMode $h (2 = HAGS on; registry value, applies after a reboot)""#;
     powershell(script).map(|s| s.trim().to_string()).unwrap_or_else(|_| "Windows".into())
 }

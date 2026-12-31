@@ -7,6 +7,7 @@ pub use linux::*;
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
+mod nvidia;
 
 /// What the user did to the window since the last look.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -25,7 +26,46 @@ pub struct Reading {
     pub busy: i32,      // %
     pub millivolt: i32,
     pub watt: i32,
-    pub hot: i32, // hotspot, degrees C
+    pub hot: i32, // degrees C: the hotspot on AMD, the GPU as a whole on NVIDIA
+}
+
+/// PCI vendor IDs, as Vulkan reports them.
+pub const AMD: u32 = 0x1002;
+pub const NVIDIA: u32 = 0x10de;
+
+/// The sensors of the GPU under test.
+pub enum Sensors {
+    Amd(AmdSensors),
+    Nvidia(nvidia::Sensors),
+}
+impl Sensors {
+    /// By vendor, so that a second GPU of another make, such as the one in many processors, is never read instead.
+    pub fn open(vendor: u32, pci: Option<&str>) -> Option<Sensors> {
+        match vendor {
+            AMD => AmdSensors::open(pci).map(Sensors::Amd),
+            NVIDIA => nvidia::Sensors::open(pci?).map(Sensors::Nvidia),
+            _ => None,
+        }
+    }
+    pub fn name(&self) -> &str {
+        match self {
+            Sensors::Amd(s) => &s.name,
+            Sensors::Nvidia(s) => &s.name,
+        }
+    }
+    pub fn read(&self) -> Option<Reading> {
+        match self {
+            Sensors::Amd(s) => s.read(),
+            Sensors::Nvidia(s) => s.read(),
+        }
+    }
+    /// In watts, where the tests adapt to it. Those on AMD cards keep the levels they were made with.
+    pub fn power_limit(&self) -> Option<i32> {
+        match self {
+            Sensors::Amd(_) => None,
+            Sensors::Nvidia(s) => s.power_limit(),
+        }
+    }
 }
 
 /// Local wall-clock time.
