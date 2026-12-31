@@ -11,6 +11,7 @@ GPU.LOCK
 symbols/
 
 # Builds and editor files
+target/
 *.exe
 *.dll
 *.pdb

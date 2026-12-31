@@ -3,4 +3,5 @@
 *.ps1 text eol=crlf
 *.html text eol=lf
 *.md text eol=lf
+*.rs text eol=lf
 *.spv binary

@@ -5,7 +5,7 @@
 
 ## First-generation tests
 
-The original benchmark suite, kept for reference. **Use `run.ps1` in the main folder instead.** These have no lock, no game check and no time limit.
+The original benchmark suite, kept for reference. **Use the program in the main folder instead.** These have no lock, no game check and no time limit.
 
 Known problems:
 - `Dx12OmegaCatcher.cs`: its fix for a ray tracing race also stops the queues from overlapping during load bursts.

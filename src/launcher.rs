@@ -1,0 +1,394 @@
+//! Starts tests as processes of their own, one run at a time, and judges them together with the system's record of GPU hangs.
+use crate::gpu::validation;
+use crate::host::code;
+use crate::platform::{self, Hangs, Process};
+use crate::tests;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::thread::sleep;
+use std::time::{Duration, Instant, SystemTime};
+
+/// No test runs longer than this.
+pub const MAX_SECONDS: f64 = 180.0;
+
+pub struct Options {
+    pub test: String,
+    pub seconds: f64,
+    pub side_load: Vec<String>,
+    pub logs: Option<PathBuf>,
+    pub validate: bool,
+    pub inject_fault: bool,
+    pub force: bool,
+    pub extras: Extras,
+}
+/// Windows only: extra load from the scripts in `windows`.
+#[derive(Default, Clone, Copy)]
+pub struct Extras {
+    pub video: bool,
+    pub capture: bool,
+    pub second_screen: bool,
+}
+impl Extras {
+    fn any(&self) -> bool {
+        self.video || self.capture || self.second_screen
+    }
+}
+
+/// The repository this program was built in, if it is still there.
+fn repository() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors().skip(1).find(|d| d.join("Cargo.toml").exists() && d.join("shaders").exists()).map(Path::to_path_buf)
+}
+
+/// One GPU test at a time. The open file is the lock; the process IDs inside also catch tests left over from a killed launcher.
+struct Lock {
+    file: Option<File>,
+    path: PathBuf,
+    lines: Vec<Process>,
+}
+enum Busy {
+    Running,
+    Leftover(Vec<u32>),
+    Error(String),
+}
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Busy::Running => write!(f, "another GPU test is running."),
+            Busy::Leftover(ids) => write!(f, "a test process from an earlier run is still alive (ID {ids:?})."),
+            Busy::Error(e) => write!(f, "{e}"),
+        }
+    }
+}
+#[cfg(unix)]
+fn open_locked(path: &Path) -> Result<File, Busy> {
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path);
+    let file = file.map_err(|e| Busy::Error(format!("cannot open {}: {e}", path.display())))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(Busy::Running),
+        Err(fs::TryLockError::Error(e)) => Err(Busy::Error(format!("cannot lock {}: {e}", path.display()))),
+    }
+}
+/// The DirectX 12 launcher in `legacy` uses the same file in the same way.
+#[cfg(windows)]
+fn open_locked(path: &Path) -> Result<File, Busy> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ: u32 = 1;
+    const SHARING_VIOLATION: i32 = 32;
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(SHARE_READ)
+        .open(path)
+        .map_err(|e| match e.raw_os_error() {
+            Some(SHARING_VIOLATION) => Busy::Running,
+            _ => Busy::Error(format!("cannot open {}: {e}", path.display())),
+        })
+}
+fn parse_lock(text: &str) -> Vec<Process> {
+    text.lines()
+        .filter_map(|l| {
+            let (pid, start) = l.trim().split_once('|')?;
+            Some(Process { pid: pid.parse().ok()?, start: start.parse().ok()? })
+        })
+        .collect()
+}
+impl Lock {
+    fn take(path: PathBuf) -> Result<Lock, Busy> {
+        let mut file = open_locked(&path)?;
+        let mut text = String::new();
+        let _ = file.read_to_string(&mut text);
+        let alive: Vec<u32> = parse_lock(&text).iter().filter(|p| !p.exited()).map(|p| p.pid).collect();
+        if !alive.is_empty() {
+            return Err(Busy::Leftover(alive));
+        }
+        let mut lock = Lock { file: Some(file), path, lines: Vec::new() };
+        lock.add(std::process::id());
+        Ok(lock)
+    }
+    fn add(&mut self, pid: u32) {
+        self.lines.extend(Process::find(pid));
+        let text: String = self.lines.iter().map(|p| format!("{}|{}\n", p.pid, p.start)).collect();
+        self.write(&text);
+    }
+    fn write(&mut self, text: &str) {
+        if let Some(f) = &mut self.file {
+            let r = f.set_len(0).and_then(|_| f.seek(SeekFrom::Start(0))).and_then(|_| f.write_all(text.as_bytes()));
+            if let Err(e) = r {
+                println!("Cannot update {}: {e}", self.path.display());
+            }
+        }
+    }
+    /// Not after a stall: the process IDs then stay as a warning for the next run.
+    fn release(mut self) {
+        self.write("");
+        self.file = None;
+        // On Linux the empty file stays: removing it would let two launchers lock two files of the same name.
+        if cfg!(windows) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+struct Part {
+    label: String,
+    child: Child,
+    limit: Duration,
+}
+/// None = did not end in time.
+fn wait(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
+    let end = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) => return Some(s),
+            Ok(None) if Instant::now() < end => sleep(Duration::from_millis(20)),
+            _ => return None,
+        }
+    }
+}
+
+/// The worst result wins: 2 device lost > 6 hang recorded by the system > 4 stall > 3 wrong results > 5 invalid > 1 error > 0.
+fn worst(codes: &[i32]) -> i32 {
+    let rank = [
+        code::OK,
+        code::ERROR,
+        code::INVALID,
+        code::WRONG_RESULTS,
+        code::STALL,
+        code::HANG_RECORDED,
+        code::DEVICE_LOST,
+    ];
+    let place = |c: &i32| rank.iter().position(|r| r == c).unwrap_or(1);
+    codes.iter().map(place).max().map_or(code::ERROR, |i| rank[i])
+}
+
+/// Lists hangs of the last 24 hours.
+pub fn list_hangs() -> i32 {
+    match platform::hangs_since(SystemTime::now() - Duration::from_secs(24 * 3600)) {
+        Hangs::Known(l) if l.is_empty() => println!("The system recorded no GPU hang in the last 24 hours."),
+        Hangs::Known(l) => l.iter().for_each(|l| println!("{l}")),
+        Hangs::Unknown(why) => {
+            println!("Cannot tell: {why}");
+            return code::ERROR;
+        }
+    }
+    code::OK
+}
+
+/// Settings of Mesa's drivers for one test.
+fn mesa_environment(test: &str, radv_debug: Option<String>) -> Vec<(&'static str, String)> {
+    // Mesa keeps compiled shaders on disk. Then the tests that load the shader compiler would only do so on their first run.
+    let mut env = vec![("MESA_SHADER_CACHE_DISABLE", "true".to_string())];
+    // `raster` compares whole images bit by bit. With primitive binning, RADV (seen with Mesa 26.3.3 on an RX 9070 XT) draws a
+    // few edge pixels differently in about 1 of 500 identical frames, even when nothing else runs. That is not a wrong result.
+    if test == "raster" {
+        let own = radv_debug.filter(|v| !v.is_empty()).map(|v| v + ",").unwrap_or_default();
+        env.push(("RADV_DEBUG", own + "nobinning"));
+    }
+    env
+}
+
+struct Run {
+    logs: PathBuf,
+    lock: Lock,
+    env: Vec<(&'static str, String)>,
+    validate: bool,
+    parts: Vec<Part>,
+}
+impl Run {
+    fn start(&mut self, label: &str, mut c: Command, limit: Duration) -> std::io::Result<u32> {
+        let child = c.spawn()?;
+        let pid = child.id();
+        self.parts.push(Part { label: label.into(), child, limit });
+        self.lock.add(pid);
+        Ok(pid)
+    }
+    fn start_test(&mut self, name: &str, seconds: f64, parent: u32, limit: Duration) -> std::io::Result<u32> {
+        let mut c = Command::new(std::env::current_exe()?);
+        c.args(["host", name, "--seconds", &seconds.to_string(), "--parent", &parent.to_string(), "--logs"]);
+        c.arg(&self.logs).envs(self.env.iter().map(|(k, v)| (k, v)));
+        if cfg!(target_os = "linux") {
+            c.envs(mesa_environment(name, std::env::var("RADV_DEBUG").ok()));
+        }
+        if self.validate {
+            c.arg("--debug-layer");
+        }
+        self.start(name, c, limit)
+    }
+    fn script(&self, name: &str) -> std::io::Result<Command> {
+        let root = repository().ok_or_else(|| std::io::Error::other("the windows folder of the repository is needed"))?;
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(root.join("windows").join(name));
+        Ok(c)
+    }
+    fn second_screen(&self, action: &str) -> std::io::Result<bool> {
+        let mut c = self.script("second-screen.ps1")?;
+        Ok(c.args(["-Action", action, "-Dir"]).arg(&self.logs).status()?.success())
+    }
+
+    /// Starts everything and collects one exit code per process. True = something did not end in time.
+    fn parts(&mut self, o: &Options, seconds: f64) -> std::io::Result<(Vec<i32>, bool)> {
+        // Side loads end with the main test.
+        let side = Duration::from_secs(40);
+        if o.extras.second_screen && !self.second_screen("start")? {
+            return Ok((vec![code::ERROR], false));
+        }
+        let main = self.start_test(&o.test, seconds, std::process::id(), Duration::from_secs_f64(seconds + 120.0))?;
+        for (on, name) in [(o.extras.video, "video"), (o.extras.capture, "capture")] {
+            if on {
+                let mut c = self.script(&format!("{name}.ps1"))?;
+                c.args(["-Seconds", "200", "-ParentPid", &main.to_string(), "-Dir"]).arg(&self.logs);
+                self.start(name, c, side)?;
+            }
+        }
+        for name in &o.side_load {
+            self.start_test(name, MAX_SECONDS, main, side)?;
+        }
+        if o.extras.second_screen && wait(&mut self.parts[0].child, Duration::from_secs(12)).is_none() {
+            self.second_screen("usage")?;
+        }
+        let (mut codes, mut stuck) = (Vec::new(), false);
+        for p in &mut self.parts {
+            match wait(&mut p.child, p.limit) {
+                Some(s) => {
+                    match s.code() {
+                        Some(c) => println!("{}: exit code {c}", p.label),
+                        None => println!("{}: {}, counted as an error", p.label, platform::exit_reason(s)),
+                    }
+                    codes.push(s.code().unwrap_or(code::ERROR));
+                }
+                None => {
+                    println!("{}: DID NOT EXIT in time, counted as a stall", p.label);
+                    codes.push(code::STALL);
+                    stuck = true;
+                }
+            }
+        }
+        Ok((codes, stuck))
+    }
+}
+
+pub fn run(o: &Options) -> i32 {
+    if !cfg!(windows) && o.extras.any() {
+        println!("--video, --capture and --second-screen only work on Windows.");
+        return code::ERROR;
+    }
+    for name in [&o.test].into_iter().chain(&o.side_load) {
+        if tests::find(name).is_none() {
+            let all: Vec<_> = tests::TESTS.iter().map(|t| t.name).collect();
+            println!("Unknown test: {name}. Available: {}", all.join(", "));
+            return code::ERROR;
+        }
+    }
+    let games = platform::running_games();
+    if !games.is_empty() && !o.force {
+        println!("Not starting: {} is running.", games.join(", "));
+        return code::ERROR;
+    }
+    let root = repository();
+    let logs = o.logs.clone().unwrap_or_else(|| root.clone().unwrap_or_default().join("logs"));
+    let logs = match fs::create_dir_all(&logs).and_then(|_| std::path::absolute(&logs)) {
+        Ok(l) => l,
+        Err(e) => {
+            println!("Cannot create {}: {e}", logs.display());
+            return code::ERROR;
+        }
+    };
+    let lock = match Lock::take(root.unwrap_or_else(std::env::temp_dir).join("GPU.LOCK")) {
+        Ok(l) => l,
+        Err(e) => {
+            println!("Not starting: {e}");
+            return code::ERROR;
+        }
+    };
+
+    println!("{}", platform::system_info());
+    let mut env = vec![("CLOCKMAXXER_INJECT_FAULT", if o.inject_fault { "1" } else { "" }.to_string())];
+    if o.validate {
+        env.extend(validation::environment());
+    }
+    let start = SystemTime::now();
+    let mut run = Run { logs, lock, env, validate: o.validate, parts: Vec::new() };
+    let (mut codes, stuck) = run.parts(o, o.seconds.clamp(5.0, MAX_SECONDS)).unwrap_or_else(|e| {
+        println!("LAUNCHER ERROR: {e}");
+        (vec![code::ERROR], false)
+    });
+    if o.extras.second_screen {
+        let _ = run.second_screen("stop");
+    }
+
+    // Give the system time to record a hang after a failure.
+    sleep(Duration::from_secs(if codes.iter().any(|c| *c != code::OK) { 15 } else { 2 }));
+    match platform::hangs_since(start) {
+        Hangs::Known(l) if l.is_empty() => {
+            println!("No hang record from the system yet. It can be logged late; check again with: clockmaxxer hangs")
+        }
+        Hangs::Known(l) => {
+            codes.push(code::HANG_RECORDED);
+            println!("The system recorded a GPU hang during this run:");
+            l.iter().for_each(|l| println!("  {l}"));
+        }
+        Hangs::Unknown(why) => println!("The system's hang record was NOT checked: {why}"),
+    }
+    // Stop our own leftovers, except after a stall: killing a process stuck in the driver hides evidence.
+    if !stuck {
+        for p in &mut run.parts {
+            if matches!(p.child.try_wait(), Ok(None)) {
+                let _ = p.child.kill();
+                let _ = p.child.wait();
+            }
+        }
+        run.lock.release();
+    }
+    let code = worst(&codes);
+    println!(
+        "Exit code {code} (0 none seen, 1 test error, 2 device lost, 3 wrong results, 4 stall, 5 invalid test, 6 hang \
+         recorded by the system)"
+    );
+    code
+}
+
+#[cfg(test)]
+mod launcher_tests {
+    use super::*;
+
+    #[test]
+    fn worst_result_wins() {
+        assert_eq!(worst(&[0, 0]), 0);
+        assert_eq!(worst(&[0, 1, 5]), 5);
+        assert_eq!(worst(&[4, 3]), 4);
+        assert_eq!(worst(&[6, 4]), 6);
+        assert_eq!(worst(&[2, 6, 0]), 2);
+        assert_eq!(worst(&[0, 101]), 1, "an unknown code is an error");
+        assert_eq!(worst(&[]), 1);
+    }
+    #[test]
+    fn only_raster_changes_the_driver() {
+        let radv = |test, own: Option<&str>| {
+            mesa_environment(test, own.map(String::from)).into_iter().find(|e| e.0 == "RADV_DEBUG").map(|e| e.1)
+        };
+        assert_eq!(radv("ue", Some("nodcc")), None);
+        assert_eq!(radv("raster", None).as_deref(), Some("nobinning"));
+        assert_eq!(radv("raster", Some("nodcc")).as_deref(), Some("nodcc,nobinning"));
+    }
+    #[test]
+    fn lock_keeps_others_out_and_finds_leftovers() {
+        let path = std::env::temp_dir().join(format!("clockmaxxer-lock-{}", std::process::id()));
+        let lock = Lock::take(path.clone()).ok().expect("free");
+        assert!(matches!(Lock::take(path.clone()), Err(Busy::Running)));
+        lock.release();
+        // A test process that outlived its launcher: here, this one.
+        let me = Process::find(std::process::id()).unwrap();
+        fs::write(&path, format!("999999999|1\n{}|{}\n", me.pid, me.start)).unwrap();
+        assert!(matches!(Lock::take(path.clone()), Err(Busy::Leftover(ids)) if ids == [me.pid]));
+        // The same ID, but another process
+        fs::write(&path, format!("{}|{}\n", me.pid, me.start + 1)).unwrap();
+        assert!(Lock::take(path.clone()).is_ok());
+        let _ = fs::remove_file(&path);
+    }
+}

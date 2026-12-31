@@ -59,3 +59,22 @@ All results above came from the DirectX 12 version. On 28 December 2026 every te
 - **The peak clock is the same**, which fits a limit set by the card and not by the programming interface.
 - In `raster`, the mesh shader pass takes 0.22 ms per frame in Vulkan and 0.12 ms in DirectX 12, even with every pixel rejected.
 - `vram` works differently: Vulkan has no call to evict memory, so blocks are really freed and allocated again.
+
+## Rust version on Linux
+
+On 31 December 2026 the tests were ported from C# to Rust and run on the same model of card under Linux 7.3.11 with Mesa 26.3.3 (RADV), GNOME on Wayland, stock settings. Every test ran once for 8 to 10 seconds with the validation layer (0 errors, 0 warnings) and at least once without it. No run had a hang. These are short runs, so they show that the port works, not that the card is stable.
+
+| Test | Windows, C# | Linux, Rust |
+|---|---|---|
+| `clockmax`, highest clock | 3331 MHz | 3337 MHz |
+| `coldpeak`, highest clock | 3333 MHz | 3325 MHz |
+| `dutyhunt`, highest clock | 3335 MHz | 3340 MHz |
+| `siege`, Round phase | 240 fps, 3.0 ms GPU | 240 fps, 3.1 ms GPU |
+| `raster` | 1281 fps | 1438 fps |
+| `vram`, streamed per second | 14 GB | 18 GB |
+| `framegen` | 99.8 fps | 100.0 fps |
+
+- The table is from the X11 window. The ten tests with a window were then run again in a native Wayland window, once with the validation layer and once without: no errors, no wrong values, and the same clocks within the usual spread. `siege` held 240 fps at 2.8 ms GPU, drawing to the 4K monitor without scaling.
+- **`clockhunt` varies between runs.** One run reached 3331 MHz, as on Windows; three others stayed near 3180-3200 MHz. In those the core voltage peaked near 1.09-1.12 V instead of 1.18 V. The reason is not known. These runs gave each workload under a second.
+- **`raster` first reported wrong pixels, and the cause was the driver's primitive binning.** In about 1 of 500 identical frames, 4 to 30 edge pixels came out differently. It also happened with nothing else running on the GPU, and the same pixels returned with the same values. With binning off, 10,615 checks in a row were equal. `raster` therefore runs with binning off on Linux.
+- Whether this is a fault in Mesa or in the hardware is not known.

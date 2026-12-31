@@ -1,0 +1,39 @@
+[package]
+name = "clockmaxxer-benchmark"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.89"
+description = "Vulkan stress tests for AMD Radeon cards"
+publish = false
+
+[[bin]]
+name = "clockmaxxer"
+path = "src/main.rs"
+
+[dependencies]
+ash = "0.38.0"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+
+[profile.release]
+debug = "line-tables-only"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.192"
+wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client"] }
+x11rb = { version = "0.14.0", features = ["allow-unsafe-code", "randr", "dl-libxcb"] }
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.101.0"
+features = [
+    "Win32_Foundation",
+    "Win32_Media",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+]

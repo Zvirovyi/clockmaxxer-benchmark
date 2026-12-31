@@ -1,36 +1,38 @@
 # clockmaxxer-benchmark
 
-Vulkan stress tests for AMD Radeon cards. They push the GPU core clock as high as it will go, hit it with sudden real workloads at that clock, and report driver hangs, stalls and silent calculation errors.
+Vulkan stress tests for AMD Radeon cards, for Linux and Windows. They push the GPU core clock as high as it will go, hit it with sudden real workloads at that clock, and report driver hangs, stalls and silent calculation errors.
 
-Built and tested on one Radeon RX 9070 XT under Windows 11. It started as a hunt for a driver timeout (`0x141`) seen in games.
+Tested on one Radeon RX 9070 XT. It started as a hunt for a driver timeout (`0x141`) seen in games under Windows.
 
 > **This can hang the graphics driver or restart the PC.** Close games and save your work first. Clean runs do not prove that an overclock is stable in games.
 
 ## Quick start
 
-Windows:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\run.ps1 -Test peak -Seconds 60
-```
-
-Linux (**not tried yet**, see [below](#linux)):
+You need [Rust](https://rustup.rs) 1.89 or later. Then, in this folder:
 
 ```sh
-pwsh ./run.ps1 -Test peak -Seconds 60
+cargo build --release
 ```
 
-There is nothing to build. PowerShell compiles the C# source in memory each time, and no `.exe` is created. The compiled shaders are in the repository. Reports, frame times and sensor logs go to `logs`.
+```sh
+target/release/clockmaxxer selftest
+```
+
+```sh
+target/release/clockmaxxer run peak --seconds 60
+```
+
+On Windows the program is `target\release\clockmaxxer.exe`. It is a single file with the compiled shaders inside. Reports, frame times and sensor logs go to `logs`.
 
 ### Requirements
 
 - A graphics card and driver with Vulkan 1.3. `quick`, `game`, `ue`, `edge` and `peak` also need ray tracing, and `raster` needs mesh shaders
-- Windows 11 with Windows PowerShell 5.1, or Linux with PowerShell 7
+- Linux with Wayland (`libwayland-client.so.0`) or X11 (`libxcb.so.1`), and `libvulkan.so.1`; or Windows 11
 - An AMD card for clock, voltage and power readings
 
 ## Tests
 
-Pick one with `-Test <name>`. Add others next to it with `-SideLoad "a,b"`.
+Pick one with `clockmaxxer run <test>`. Add others next to it with `--side-load a,b`.
 
 | Test | What it does |
 |---|---|
@@ -48,22 +50,25 @@ Pick one with `-Test <name>`. Add others next to it with `-SideLoad "a,b"`.
 | `vram` | Fills, frees and streams video memory. Keeps at least 1 GB free |
 | `framegen` | Optical flow, interpolated frames and a separate present thread |
 
-### Options
+### Options of `run`
 
 | Option | Effect |
 |---|---|
-| `-Seconds <n>` | Length, 180 at most |
-| `-DebugLayer` | Checks that the test itself is valid Vulkan. Not a stress result |
-| `-InjectFault` | Self-test: must end with exit code 3 (`quick`, `game`) |
-| `-CheckOnly` | Lists GPU hangs the system recorded in the last 24 hours |
-| `-List` | Lists the tests |
-| `-Video` | Windows: adds hardware video encode and decode |
-| `-Capture` | Windows: records the main screen with the hardware encoder |
-| `-SecondScreen` | Windows: plays a video in Microsoft Edge on the second monitor, using a temporary profile |
+| `--seconds <n>` | Length, 5 to 180. The default is 180 |
+| `--side-load <a,b>` | More tests to run alongside |
+| `--debug-layer` | Checks that the test itself is valid Vulkan. Not a stress result |
+| `--inject-fault` | Self-test: must end with exit code 3 (`quick`, `game`) |
+| `--logs <folder>` | Another place for the reports |
+| `--force` | Starts even if a game is running |
+| `--video` | Windows: adds hardware video encode and decode |
+| `--capture` | Windows: records the main screen with the hardware encoder |
+| `--second-screen` | Windows: plays a video in Microsoft Edge on the second monitor, using a temporary profile |
 
-**Privacy:** `-Capture` records whatever is on your main screen to a temporary file in `logs`. The file is deleted when it closes and is never sent anywhere.
+Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recorded in the last 24 hours, and `selftest` checks the Vulkan layer, window and sensors in under a second of GPU time.
 
-`-DebugLayer` needs the Khronos validation layer. On Windows it uses the copy that comes with Steam. On Linux, install your distribution's validation layer package.
+**Privacy:** `--capture` records whatever is on your main screen to a temporary file in `logs`. The file is deleted when it closes and is never sent anywhere.
+
+`--debug-layer` needs the Khronos validation layer. A layer installed by your distribution is used first, otherwise the copy that comes with Steam. Set `CLOCKMAXXER_LAYER_DIR` to use another one.
 
 ### Exit codes
 
@@ -84,26 +89,36 @@ Pick one with `-Test <name>`. Add others next to it with `-SideLoad "a,b"`.
 - It will not start while Rainbow Six Siege, Stalker 2 or Stellar Blade is running. Other games are not detected.
 - It never changes driver, clock or system settings. Set offsets yourself.
 
-## Linux
+## Linux notes
 
-The Linux parts are written but **have never been run**: the X11 window (xcb), the `amdgpu` sensor readings and the hang check in the kernel log. Expect to fix something on the first try. Start with `pwsh vulkan/selftest.ps1`. It needs `libvulkan.so.1` and `libxcb.so.1`. Reading the kernel log may need extra rights.
+- Under Wayland the window is a native one, otherwise X11 is used. `CLOCKMAXXER_WINDOW=x11` or `wayland` in the environment decides it by hand.
+- Wayland: full-screen tests cover the monitor with the most pixels, in its real resolution whatever the display scale. Closing the window, for example with Alt+F4, ends the test early.
+- X11: they cover the primary monitor, above all other windows, and cannot be closed. With display scaling, XWayland may report a size other than the monitor's own; tests then draw at 4K as usual and scale the image.
+- Ctrl+C in the terminal stops a test in both cases.
+- Wayland usually offers `mailbox` presentation and X11 `immediate`. Both leave the frame rate uncapped.
+- The hang check reads the kernel log. Without the right to read it (group `systemd-journal`, `wheel` or `adm`), the program says that hangs were not checked.
+- Mesa's RADV driver has no transfer queue by default, so copies run on a compute queue of their own.
+- `raster` runs with RADV's primitive binning off (`RADV_DEBUG=nobinning`). With it, a few edge pixels differ in about 1 of 500 identical frames, which the bit-exact image check would report as wrong results.
+- Mesa's shader cache is off during tests. Otherwise the shader-compile bursts would only work on the first run.
 
 ## Known limits
 
+- **The Rust version has not been run on Windows yet.** Its Windows code passes the compiler checks, and the tests are the same code as on Linux. The window, sensors, hang check and the three Windows-only options are the parts to check first.
 - `ue`, `edge` and `peak` check fixed test calculations, not the rendered image.
 - Sensor readings cannot show true voltage droop.
 - GPU-assisted validation has not been used.
-- `raster` runs about a third fewer frames than its DirectX version, mostly because the driver takes longer over mesh shaders in Vulkan.
-- Starting scripts in `vulkan` or `windows` directly skips the safety checks.
+- `clockmaxxer host` runs a test without the safety checks. It is only meant for the launcher.
 
 ## Layout
 
 | Path | Contents |
 |---|---|
-| `run.ps1` | Launcher |
-| `vulkan/` | Engine (`VkCore.cs`), test host and sensors (`VkHost.cs`), test list (`tests.ps1`) |
-| `vulkan/tests/` | One file per test |
-| `vulkan/shaders/` | Shader source, with the compiled files in `bin`. After changing one, run `vulkan/build-shaders.ps1`, which needs [Microsoft's DXC](https://github.com/microsoft/DirectXShaderCompiler/releases) |
+| `src/main.rs`, `src/launcher.rs` | Command line; lock, processes and verdict |
+| `src/gpu/` | The Vulkan layer |
+| `src/host.rs` | What a test runs in: time, sensors, checks, report |
+| `src/platform/` | Window, sensors, processes and hang records, for each system |
+| `src/tests/` | One file per test or family of tests |
+| `shaders/` | Shader source, with the compiled files in `bin`. After changing one, run `clockmaxxer build-shaders --dxc <path>`, which needs [Microsoft's DXC](https://github.com/microsoft/DirectXShaderCompiler/releases), and build again |
 | `windows/` | Video, screen capture and second-monitor extras |
 | `docs/` | [Results](docs/RESULTS.md) |
 | `legacy/dx12/` | The DirectX 12 version that produced the first results. It still runs: `legacy\dx12\run.ps1` |
