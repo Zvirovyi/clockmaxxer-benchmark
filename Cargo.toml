@@ -9,6 +9,7 @@ version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Vulkan stress tests for AMD Radeon cards"
+license = "MIT"
 publish = false
 
 [[bin]]

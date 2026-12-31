@@ -4,6 +4,7 @@ version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Window for clockmaxxer: starts tests and shows live readings"
+license = "MIT"
 publish = false
 
 [dependencies]

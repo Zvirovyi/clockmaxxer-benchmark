@@ -159,3 +159,7 @@ Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recor
 | `docs/` | [Results](docs/RESULTS.md) |
 
 This project is not affiliated with AMD, Ubisoft, GSC Game World or Epic Games.
+
+## License
+
+[MIT](LICENSE). The libraries it uses have their own licenses.
