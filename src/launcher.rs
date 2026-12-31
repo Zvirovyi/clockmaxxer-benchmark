@@ -1,17 +1,19 @@
 //! Starts tests as processes of their own, one run at a time, and judges them together with the system's record of GPU hangs.
 use crate::gpu::validation;
-use crate::host::code;
+use crate::host::{code, meet, wait_for_stdin_to_close};
 use crate::platform::{self, Hangs, Process};
 use crate::tests;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::thread::sleep;
+use std::process::{Child, Command, Stdio};
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant, SystemTime};
 
 /// No test runs longer than this.
 pub const MAX_SECONDS: f64 = 180.0;
+/// For the setup of one test, when several run together.
+const SETUP_LIMIT: Duration = Duration::from_secs(90);
 
 pub struct Options {
     pub test: String,
@@ -21,6 +23,8 @@ pub struct Options {
     pub validate: bool,
     pub inject_fault: bool,
     pub force: bool,
+    /// Ends the run early, with a verdict, when standard input closes.
+    pub stop_on_stdin: bool,
     pub extras: Extras,
 }
 /// Windows only: extra load from the scripts in `windows`.
@@ -198,6 +202,9 @@ struct Run {
     lock: Lock,
     env: Vec<(&'static str, String)>,
     validate: bool,
+    stop_on_stdin: bool,
+    /// Only for tests that run together
+    meet: Option<PathBuf>,
     parts: Vec<Part>,
 }
 impl Run {
@@ -215,6 +222,14 @@ impl Run {
         if cfg!(target_os = "linux") {
             c.envs(mesa_environment(name, std::env::var("RADV_DEBUG").ok()));
         }
+        if self.stop_on_stdin && self.parts.is_empty() {
+            c.arg("--stop-on-stdin").stdin(Stdio::piped());
+        } else {
+            c.stdin(Stdio::null());
+        }
+        if let Some(m) = &self.meet {
+            c.arg("--meet").arg(m);
+        }
         if self.validate {
             c.arg("--debug-layer");
         }
@@ -231,6 +246,25 @@ impl Run {
         Ok(c.args(["-Action", action, "-Dir"]).arg(&self.logs).status()?.success())
     }
 
+    /// Waits for the newest test. Goes on without it if it, or the main test, ends early or takes too long.
+    fn wait_until_ready(&mut self) {
+        let Some(m) = self.meet.clone() else { return };
+        let end = Instant::now() + SETUP_LIMIT;
+        let newest = self.parts.len() - 1;
+        let ready = meet::ready(&m, self.parts[newest].child.id());
+        while !ready.exists() {
+            let ended = [0, newest].iter().any(|i| !matches!(self.parts[*i].child.try_wait(), Ok(None)));
+            if ended {
+                return;
+            }
+            if Instant::now() > end {
+                println!("{}: not ready in time, starting without waiting for it", self.parts[newest].label);
+                return;
+            }
+            sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Starts everything and collects one exit code per process. True = something did not end in time.
     fn parts(&mut self, o: &Options, seconds: f64) -> std::io::Result<(Vec<i32>, bool)> {
         // Side loads end with the main test.
@@ -239,15 +273,34 @@ impl Run {
             return Ok((vec![code::ERROR], false));
         }
         let main = self.start_test(&o.test, seconds, std::process::id(), Duration::from_secs_f64(seconds + 120.0))?;
+        if let Some(stop) = self.parts[0].child.stdin.take() {
+            // The main test ends when its input closes; the side loads end with it.
+            thread::spawn(move || {
+                wait_for_stdin_to_close();
+                drop(stop);
+            });
+        }
+        // One after another, so that each sizes its load alone. Then all start at the same moment.
+        if self.meet.is_some() {
+            for name in &o.side_load {
+                self.wait_until_ready();
+                if !matches!(self.parts[0].child.try_wait(), Ok(None)) {
+                    break; // the main test failed or was stopped
+                }
+                self.start_test(name, MAX_SECONDS, main, side)?;
+            }
+            self.wait_until_ready();
+        }
+        if let Some(m) = &self.meet {
+            fs::write(meet::go(m), "")?;
+            println!("All tests are ready and start together");
+        }
         for (on, name) in [(o.extras.video, "video"), (o.extras.capture, "capture")] {
             if on {
                 let mut c = self.script(&format!("{name}.ps1"))?;
                 c.args(["-Seconds", "200", "-ParentPid", &main.to_string(), "-Dir"]).arg(&self.logs);
                 self.start(name, c, side)?;
             }
-        }
-        for name in &o.side_load {
-            self.start_test(name, MAX_SECONDS, main, side)?;
         }
         if o.extras.second_screen && wait(&mut self.parts[0].child, Duration::from_secs(12)).is_none() {
             self.second_screen("usage")?;
@@ -313,13 +366,25 @@ pub fn run(o: &Options) -> i32 {
         env.extend(validation::environment());
     }
     let start = SystemTime::now();
-    let mut run = Run { logs, lock, env, validate: o.validate, parts: Vec::new() };
+    let meet = (!o.side_load.is_empty()).then(|| logs.join(format!(".meet-{}", std::process::id())));
+    if let Some(m) = &meet
+        && let Err(e) = fs::create_dir_all(m)
+    {
+        println!("Cannot create {}: {e}", m.display());
+        lock.release();
+        return code::ERROR;
+    }
+    let mut run = Run { meet, logs, lock, env, validate: o.validate, stop_on_stdin: o.stop_on_stdin, parts: Vec::new() };
     let (mut codes, stuck) = run.parts(o, o.seconds.clamp(5.0, MAX_SECONDS)).unwrap_or_else(|e| {
         println!("LAUNCHER ERROR: {e}");
         (vec![code::ERROR], false)
     });
     if o.extras.second_screen {
         let _ = run.second_screen("stop");
+    }
+
+    if let Some(m) = &run.meet {
+        let _ = fs::remove_dir_all(m);
     }
 
     // Give the system time to record a hang after a failure.
@@ -357,6 +422,10 @@ pub fn run(o: &Options) -> i32 {
 mod launcher_tests {
     use super::*;
 
+    /// A process shares the open files of its parent for a moment while it starts, lock included. So tests that start
+    /// processes and tests that check the lock take turns.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn worst_result_wins() {
         assert_eq!(worst(&[0, 0]), 0);
@@ -376,8 +445,49 @@ mod launcher_tests {
         assert_eq!(radv("raster", None).as_deref(), Some("nobinning"));
         assert_eq!(radv("raster", Some("nodcc")).as_deref(), Some("nodcc,nobinning"));
     }
+    /// With other programs in place of tests.
+    #[cfg(unix)]
+    #[test]
+    fn waits_until_the_newest_test_is_ready() {
+        let _turn = TURN.lock();
+        let dir = std::env::temp_dir().join(format!("clockmaxxer-meet-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let lock = Lock::take(dir.join("lock")).ok().expect("free");
+        let (logs, meet) = (dir.clone(), Some(dir.clone()));
+        let mut run = Run { logs, lock, env: vec![], validate: false, stop_on_stdin: false, meet, parts: vec![] };
+        let sleeper = |seconds: &str| {
+            let mut c = Command::new("sleep");
+            c.arg(seconds);
+            c
+        };
+        let limit = Duration::from_secs(1);
+        let main = run.start("main", sleeper("20"), limit).unwrap();
+        let ready = meet::ready(&dir, main);
+        let writer = thread::spawn(move || {
+            sleep(Duration::from_millis(200));
+            fs::write(ready, "").unwrap();
+        });
+        let start = Instant::now();
+        run.wait_until_ready();
+        assert!(start.elapsed() >= Duration::from_millis(150), "did not wait");
+        writer.join().unwrap();
+        // One that ends without ever being ready does not hold up the others.
+        run.start("side", sleeper("0.2"), limit).unwrap();
+        run.wait_until_ready();
+        // The main test was stopped while a side load is still being set up.
+        run.start("side", sleeper("20"), limit).unwrap();
+        run.parts[0].child.kill().unwrap();
+        run.wait_until_ready();
+        assert!(start.elapsed() < Duration::from_secs(10), "waited for a test that cannot get ready");
+        run.parts.iter_mut().for_each(|p| {
+            let _ = p.child.kill();
+            let _ = p.child.wait();
+        });
+        fs::remove_dir_all(&dir).unwrap();
+    }
     #[test]
     fn lock_keeps_others_out_and_finds_leftovers() {
+        let _turn = TURN.lock();
         let path = std::env::temp_dir().join(format!("clockmaxxer-lock-{}", std::process::id()));
         let lock = Lock::take(path.clone()).ok().expect("free");
         assert!(matches!(Lock::take(path.clone()), Err(Busy::Running)));

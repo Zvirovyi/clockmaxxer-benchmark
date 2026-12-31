@@ -64,6 +64,10 @@ enum Commands {
         logs: PathBuf,
         #[arg(long)]
         debug_layer: bool,
+        #[arg(long)]
+        stop_on_stdin: bool,
+        #[arg(long)]
+        meet: Option<PathBuf>,
     },
 }
 #[derive(Args)]
@@ -88,6 +92,9 @@ struct RunArgs {
     /// Start even if a game is running
     #[arg(long)]
     force: bool,
+    /// End early, with a verdict, when standard input closes. Used by the GUI
+    #[arg(long, hide = true)]
+    stop_on_stdin: bool,
     /// Windows: hardware video encode and decode
     #[arg(long)]
     video: bool,
@@ -109,6 +116,7 @@ fn main() {
             validate: a.debug_layer,
             inject_fault: a.inject_fault,
             force: a.force,
+            stop_on_stdin: a.stop_on_stdin,
             extras: launcher::Extras { video: a.video, capture: a.capture, second_screen: a.second_screen },
         }),
         Commands::List => {
@@ -129,9 +137,9 @@ fn main() {
             selftest::run(debug_layer, show)
         }
         Commands::BuildShaders { dxc, only } => build_shaders::run(&dxc, only.as_deref()),
-        Commands::Host { test, seconds, parent, logs, debug_layer } => match tests::find(&test) {
+        Commands::Host { test, seconds, parent, logs, debug_layer, stop_on_stdin, meet } => match tests::find(&test) {
             Some(t) => {
-                let o = host::Options { name: test, seconds, parent, logs, validate: debug_layer };
+                let o = host::Options { name: test, seconds, parent, logs, validate: debug_layer, stop_on_stdin, meet };
                 host::run(&o, t.view, t.run)
             }
             None => {

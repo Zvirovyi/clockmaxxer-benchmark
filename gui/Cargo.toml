@@ -1,0 +1,14 @@
+[package]
+name = "clockmaxxer-gui"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Window for clockmaxxer: starts tests and shows live readings"
+publish = false
+
+[dependencies]
+gpui = { version = "0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+
+[dev-dependencies]
+gpui = { version = "0.3.0", default-features = false, features = ["test-support"] }

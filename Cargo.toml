@@ -1,3 +1,8 @@
+[workspace]
+members = ["gui"]
+# The window needs many more dependencies, so a plain `cargo build` leaves it out.
+default-members = ["."]
+
 [package]
 name = "clockmaxxer-benchmark"
 version = "0.2.0"
@@ -14,7 +19,7 @@ path = "src/main.rs"
 ash = "0.38.0"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 
-[profile.release]
+[profile.release.package.clockmaxxer-benchmark]
 debug = "line-tables-only"
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -326,6 +326,7 @@ impl Pressure {
 
 pub fn run(h: &'static Host) -> Result {
     let g = &h.gpu;
+    h.wait_for_others(); // they need room for their own setup, and the memory they take must be known here
     let (used, budget) = g.budget();
     if budget == 0 {
         return Err("VK_EXT_memory_budget is needed to keep 1 GB of video memory free".into());

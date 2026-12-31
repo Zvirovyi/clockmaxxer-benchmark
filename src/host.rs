@@ -25,6 +25,19 @@ pub mod code {
     pub const HANG_RECORDED: i32 = 6;
 }
 
+/// The files through which tests that run together and the launcher find each other.
+pub mod meet {
+    use std::path::{Path, PathBuf};
+    /// Written by a test when it is set up.
+    pub fn ready(dir: &Path, pid: u32) -> PathBuf {
+        dir.join(format!("{pid}.ready"))
+    }
+    /// Written by the launcher when all are.
+    pub fn go(dir: &Path) -> PathBuf {
+        dir.join("go")
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum View {
     None,
@@ -40,6 +53,10 @@ pub struct Options {
     pub parent: Option<u32>,
     pub logs: PathBuf,
     pub validate: bool,
+    /// Ends the test early when standard input closes.
+    pub stop_on_stdin: bool,
+    /// Where tests that run together wait for each other.
+    pub meet: Option<PathBuf>,
 }
 
 struct Sample {
@@ -77,8 +94,9 @@ pub struct Host {
     stop: AtomicBool,
     parent: Option<Process>,
     parent_gone: AtomicBool,
-    closed: AtomicBool, // the window, by the user
+    closed: AtomicBool, // by the user
     stem: PathBuf,
+    meet: Mutex<Option<PathBuf>>, // None once everyone is ready
     state: Mutex<State>,
 }
 
@@ -128,6 +146,7 @@ impl Host {
             parent_gone: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             stem,
+            meet: Mutex::new(o.meet.clone()),
             state: Mutex::new(state),
         };
         Ok((host, sensors))
@@ -177,8 +196,27 @@ impl Host {
     pub fn end(&self) -> f64 {
         f64::from_bits(self.end.load(Ordering::Relaxed))
     }
-    /// Starts the time limit. Call after setup and calibration.
+    /// When tests run together: says that this one is ready, then waits until all are. Each test is started only when the one
+    /// before it waits here, so it sets itself up and sizes its load on a GPU that is otherwise idle. The test must have no GPU
+    /// work left. `start_clock` does this too; call it earlier only if the setup would get in the way of the others.
+    pub fn wait_for_others(&self) {
+        let Some(meet) = self.meet.lock().unwrap().take() else { return };
+        self.set_phase("Waiting");
+        if let Err(e) = std::fs::write(meet::ready(&meet, std::process::id()), "") {
+            self.note(format!("Cannot tell the launcher that this test is ready: {e}"));
+        }
+        let mut flushed = 0.0;
+        while !meet::go(&meet).exists() && self.alive() {
+            if self.now() - flushed > 0.5 {
+                flushed = self.now();
+                let _ = self.state().telemetry.flush();
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    /// Starts the time limit. Call after setup and calibration, with no GPU work left.
     pub fn start_clock(&self) {
+        self.wait_for_others();
         self.end.store((self.now() + self.seconds).to_bits(), Ordering::Relaxed);
     }
     pub fn set_phase(&self, phase: &str) {
@@ -196,9 +234,8 @@ impl Host {
         self.beat.store(t.to_bits(), Ordering::Relaxed);
         if let Some(w) = &self.window
             && !w.pump()
-            && !self.closed.swap(true, Ordering::Relaxed)
         {
-            self.note("Stopped early: the window was closed");
+            self.stop_early("the window was closed");
         }
         if let Some(p) = &self.parent {
             let mut s = self.state();
@@ -211,6 +248,11 @@ impl Host {
             }
         }
         !self.broken() && (self.end() == 0.0 || t < self.end())
+    }
+    fn stop_early(&self, why: &str) {
+        if !self.closed.swap(true, Ordering::Relaxed) {
+            self.note(format!("Stopped early: {why}"));
+        }
     }
     /// The run cannot go on, whatever the time.
     pub fn broken(&self) -> bool {
@@ -407,6 +449,11 @@ fn phase_table(t: &mut String, samples: &[Sample], frames: &HashMap<Arc<str>, Fr
     rows.iter().map(|r| r.1.clock_max).max().unwrap_or(0)
 }
 
+/// Returns when whoever holds the other end closes it, or ends for any reason.
+pub fn wait_for_stdin_to_close() {
+    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+}
+
 /// Waits for a thread, but not forever: it may be stuck in the driver. False = still running.
 pub fn join_for<T>(t: &thread::JoinHandle<T>, seconds: f64) -> bool {
     let end = Instant::now() + Duration::from_secs_f64(seconds);
@@ -446,7 +493,14 @@ pub fn run(o: &Options, view: View, test: TestFn) -> i32 {
             String::new()
         }
     );
+    println!("LOG {}", h.stem.display()); // read by the GUI
     thread::spawn(|| h.watchdog());
+    if o.stop_on_stdin {
+        thread::spawn(|| {
+            wait_for_stdin_to_close();
+            h.stop_early("on request");
+        });
+    }
     let sampler = sensors.map(|s| thread::spawn(move || h.sample(&s)));
     let mut error = None;
     match test(h) {

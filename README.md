@@ -24,6 +24,20 @@ target/release/clockmaxxer run peak --seconds 60
 
 On Windows the program is `target\release\clockmaxxer.exe`. It is a single file with the compiled shaders inside. Reports, frame times and sensor logs go to `logs`.
 
+### Window
+
+There is also a window to pick a test, start and stop it, and watch clock, voltage, power and temperature. Build the benchmark first, then:
+
+```sh
+cargo gui
+```
+
+It is a separate program (`target/release/clockmaxxer-gui`) that starts the command above, so the same safety rules apply. It needs Rust 1.95 or later, and on Linux the development files of `xkbcommon`, `xkbcommon-x11`, `xcb`, `wayland`, `fontconfig` and `freetype`. The first build takes a few minutes.
+
+- **Stop** ends the test early and still gives a verdict. Closing the window stops the test too.
+- The window is drawn by the GPU under test. It is redrawn only twice a second during a run, but use the command line for the cleanest numbers.
+- Most tests cover a whole monitor, so put the window on another one to watch.
+
 ### Requirements
 
 - A graphics card and driver with Vulkan 1.3. `quick`, `game`, `ue`, `edge` and `peak` also need ray tracing, and `raster` needs mesh shaders
@@ -49,6 +63,12 @@ Pick one with `clockmaxxer run <test>`. Add others next to it with `--side-load 
 | `raster` | 4x MSAA, stencil, 64 pipelines per frame, mesh shaders |
 | `vram` | Fills, frees and streams video memory. Keeps at least 1 GB free |
 | `framegen` | Optical flow, interpolated frames and a separate present thread |
+
+### Running tests together
+
+With `--side-load` (or **alongside** in the window), each test sets itself up and sizes its load alone, one after another. Then all start at the same moment. The main test sets the length, and every test counts for the verdict.
+
+This changes the load, not just its size. In one 8 second run each, `ue` with `peak` and `edge` swung the core voltage about nine times as often as `peak` alone and drew far more power on average, but the clock stayed about 100 MHz lower. So use it for sudden load changes, and run tests alone to reach the highest clock.
 
 ### Options of `run`
 
@@ -104,6 +124,7 @@ Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recor
 ## Known limits
 
 - **The Rust version has not been run on Windows yet.** Its Windows code passes the compiler checks, and the tests are the same code as on Linux. The window, sensors, hang check and the three Windows-only options are the parts to check first.
+- The window (`cargo gui`) has only been built and used on Linux.
 - `ue`, `edge` and `peak` check fixed test calculations, not the rendered image.
 - Sensor readings cannot show true voltage droop.
 - GPU-assisted validation has not been used.
@@ -118,6 +139,7 @@ Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recor
 | `src/host.rs` | What a test runs in: time, sensors, checks, report |
 | `src/platform/` | Window, sensors, processes and hang records, for each system |
 | `src/tests/` | One file per test or family of tests |
+| `gui/` | The window, a separate crate built with [gpui](https://www.gpui.rs) |
 | `shaders/` | Shader source, with the compiled files in `bin`. After changing one, run `clockmaxxer build-shaders --dxc <path>`, which needs [Microsoft's DXC](https://github.com/microsoft/DirectXShaderCompiler/releases), and build again |
 | `windows/` | Video, screen capture and second-monitor extras |
 | `docs/` | [Results](docs/RESULTS.md) |
