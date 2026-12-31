@@ -34,11 +34,15 @@ cargo gui
 
 It is a separate program (`target/release/clockmaxxer-gui`) that starts the command above, so the same safety rules apply. It needs Rust 1.95 or later, and on Linux the development files of `xkbcommon`, `xkbcommon-x11`, `xcb`, `wayland`, `fontconfig` and `freetype`. The first build takes a few minutes.
 
-- **Cycle mode** is the first page and the recommended way to check a card. One button runs seven steps, one after another, and repeats them until you stop it or one fails: `clockmax`, `peak`, `game`, `siegeclock`, `raster`, then `ue` with `peak` and `edge`, then `game` with `vram`. Each takes 60 seconds unless you choose another time, with 5 seconds of rest in between. If a step fails, the window names it and says what to do next.
-- **Single test** is for one main test (`peak`, `clockmax`, `game`, `siegeclock`, `siege`, `raster`, `framegen`, `ue`, `edge`, `vram`). Under **Also run**, tick `ue`, `edge` or `vram` to run them at the same time. The special tests (`quick`, `peakclock`, `clockhunt`, `coldpeak`, `dutyhunt`) need an otherwise idle GPU or measure the clock, so they run alone. On the command line every test can run alone or next to any other.
-- **Past runs** opens the graphs and reports of earlier runs. If the last run was cut off, for example by a crash or a restart, the window says so when it opens and shows what was saved. The newest 50 runs are kept.
-- **Esc** or **Stop** ends everything, also the rest of the cycle, and still gives a verdict. Closing the window stops the test too.
-- The window is drawn by the GPU under test. It is redrawn only twice a second during a run, but use the command line for the cleanest numbers.
+- **Cycle** and **Custom** select what to run and open its settings. **Start** is there, and so is the time for each test, which is the same for both.
+- The cycle is the recommended way to check a card and is selected at first. It runs seven tests, one after another, and repeats them until you stop it or one fails: `clockmax`, `peak`, `game`, `siegeclock`, `raster`, then `ue` with `peak` and `edge`, then `game` with `vram`. Each takes 60 seconds unless you choose another time, with 5 seconds of rest in between. The window shows which test is running and which is next. If one fails, it names it and says what to do.
+- A custom run is one test from the list of all tests. Pick one, and tick `ue`, `edge` or `vram` to run them at the same time. Some tests (`quick`, `peakclock`, `clockhunt`, `coldpeak`, `dutyhunt`) need an otherwise idle GPU or measure the clock, so they run alone here. On the command line every test can run alone or next to any other.
+- **Previous runs** lists earlier runs with their length and result. A run is a whole cycle or one custom run. Open it to see each of its tests with its length, graphs and report. A test that failed or was interrupted is on top. The trash button removes a run with all its files, and **Undo** brings it back for five seconds. The files go to the trash of the desktop (with `gio`; without it they are deleted) or the recycle bin of Windows. If the last run was cut off, for example by a crash or a restart, the start menu says so.
+- When a run ends, in whatever way, its page in the previous runs opens. It shows the result, what to do now, and the test that failed or ran last. The way back leads to the list and then to the start menu.
+- **Charts:** drag across a chart to zoom all four to that time. The scales then fit what is shown, and short spikes stay visible. Below about 1.5 seconds, every saved reading is drawn. Drag again to zoom in further. A double click or **Reset zoom** shows the whole test again. During a run, a zoomed part stays in place until then or until the next test.
+- **Esc** or **Stop** ends the whole run, not just the current test, and still gives a verdict. In the previous runs, Esc goes back one level. Closing the window stops the test too.
+- It looks like a GTK 4 program with libadwaita, but uses neither. On GNOME it follows the light or dark style, the accent color and the buttons of the title bar. `CLOCKMAXXER_THEME=light` or `dark` in the environment decides the style by hand. Where the desktop draws the title bar, as on X11, that one is used.
+- The window is drawn by the GPU under test. It is redrawn only twice a second during a run. With `clockmax` this made [no measurable difference](docs/RESULTS.md#with-and-without-the-window); other tests were not compared.
 - Most tests cover a whole monitor, so put the window on another one to watch.
 
 ### Stopping a test
@@ -47,9 +51,9 @@ Press **Esc** while the test or the window of the benchmark has the keyboard. Wi
 
 ### After a crash or restart
 
-Sensor readings, frame times and the current phase are written to `logs` during the test, and the disk is told to store them about once a second. So after a driver timeout or a forced restart, all but about the last second should still be there. Each run also has a file `run_<date>_<time>.txt`. It is written before the GPU gets any load, and gets its last line, `end`, with the result. A run without that line was cut off.
+Sensor readings, frame times and the current phase are written to `logs` during the test, and the disk is told to store them about once a second. So after a driver timeout or a forced restart, all but about the last second should still be there. Each run also has a file `run_<date>_<time>.txt`. It is written before the GPU gets any load, and gets a line when a test starts, when it ends, and at the end of the run. So it shows whether a run was cut off, and whether that was during a test or in the rest between two. `src/record.rs` describes the format.
 
-When a new run starts, the oldest are deleted so that 50 stay, each with all its files. The last run that was cut off is always kept. Logs without a `run_` file, from older versions, are never deleted.
+When a new run starts, the oldest are deleted so that at most 50 stay, or fewer if their files take more than 2 GB. A run counts as one, however many tests it has, and is deleted with all its files. The newest run and the last one that was cut off are always kept. Logs without a `run_` file, from older versions, are never deleted.
 
 ### Requirements
 
@@ -59,7 +63,7 @@ When a new run starts, the oldest are deleted so that 50 stay, each with all its
 
 ## Tests
 
-Pick one with `clockmaxxer run <test>`. Add others next to it with `--side-load a,b`.
+Pick one with `clockmaxxer run <test>`. Add others next to it with `--side-load a,b`. `clockmaxxer cycle` runs the cycle described above; `--seconds` sets the length of each test.
 
 | Test | What it does |
 |---|---|
@@ -119,7 +123,7 @@ Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recor
 ## Safety rules built in
 
 - One GPU test at a time, enforced with a lock file.
-- No test runs longer than 3 minutes. Cycle mode repeats its steps, so in total it runs until you stop it.
+- No test runs longer than 3 minutes. A cycle repeats its tests, so in total it runs until you stop it.
 - It will not start while Rainbow Six Siege, Stalker 2 or Stellar Blade is running. Other games are not detected.
 - It never changes driver, clock or system settings. Set offsets yourself.
 
@@ -151,7 +155,8 @@ Other commands: `list` shows the tests, `hangs` lists GPU hangs the system recor
 | `src/main.rs`, `src/launcher.rs` | Command line; lock, processes and verdict |
 | `src/gpu/` | The Vulkan layer |
 | `src/host.rs` | What a test runs in: time, sensors, checks, report |
-| `src/record.rs` | The file that tells a finished run from one that was cut off |
+| `src/plan.rs` | The tests of a cycle |
+| `src/record.rs` | The file of a run: its tests, and whether it was cut off |
 | `src/platform/` | Window, sensors, processes and hang records, for each system |
 | `src/tests/` | One file per test or family of tests |
 | `gui/` | The window, a separate crate built with [gpui](https://www.gpui.rs) |

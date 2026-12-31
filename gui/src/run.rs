@@ -1,4 +1,5 @@
 //! Runs `clockmaxxer` and reads what it prints and the sensor log it writes. Knows nothing about the window.
+use crate::zoom::Range;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -66,18 +67,25 @@ fn parse_sample(line: &str) -> Option<(Sample, &str)> {
     Some((Sample { time: n(time)?, values: [n(clock)?, n(volt)?, n(watt)?, n(hot)?] }, phase))
 }
 
-/// All readings in a telemetry file, and the last phase. Lines that were cut off or damaged are skipped.
-pub fn read_samples(path: &Path) -> (Vec<Sample>, Option<String>) {
-    let text = std::fs::read(path).unwrap_or_default();
-    let (mut samples, mut phase) = (Vec::new(), None);
+/// All readings in a telemetry file. Lines that were cut off or damaged are skipped.
+pub fn read_samples(path: &Path) -> Vec<Sample> {
+    samples_of(&std::fs::read(path).unwrap_or_default())
+}
+fn samples_of(text: &[u8]) -> Vec<Sample> {
     let whole = text.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-    for line in String::from_utf8_lossy(&text[..whole]).lines() {
-        if let Some((s, p)) = parse_sample(line) {
-            samples.push(s);
-            phase = Some(p.to_string());
-        }
-    }
-    (samples, phase)
+    String::from_utf8_lossy(&text[..whole]).lines().filter_map(|l| Some(parse_sample(l)?.0)).collect()
+}
+/// Time of the last reading, without going through the whole file.
+pub fn last_time(path: &Path) -> Option<f32> {
+    const END: u64 = 8192;
+    let mut file = File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(END))).ok()?;
+    let mut text = Vec::new();
+    file.read_to_end(&mut text).ok()?;
+    // The first line may be a part of one, and part of a number is a number too.
+    let from = if length > END { text.iter().position(|b| *b == b'\n')? + 1 } else { 0 };
+    samples_of(&text[from..]).last().map(|s| s.time)
 }
 
 /// Reads what was added to a file, in whole lines.
@@ -100,28 +108,52 @@ impl Tail {
     }
 }
 
-pub struct Settings {
-    pub test: String,
-    pub side_load: Vec<String>,
-    pub seconds: u32,
-    pub validate: bool,
-    /// Kept with the results: what this run is a part of
-    pub part_of: Option<String>,
+/// What to run.
+pub enum Order {
+    Cycle { seconds: u32 },
+    /// `tests`: the main one, then those next to it
+    Custom { tests: Vec<String>, seconds: u32, validate: bool },
 }
-impl Settings {
+impl Order {
     fn arguments(&self) -> Vec<String> {
-        let mut a = vec!["run".into(), self.test.clone(), "--seconds".into(), self.seconds.to_string()];
-        a.push("--stop-on-stdin".into());
-        if !self.side_load.is_empty() {
-            a.extend(["--side-load".into(), self.side_load.join(",")]);
+        let start = |what: &[&str], seconds: &u32| {
+            let seconds = seconds.to_string();
+            let all = [what, &["--seconds", &seconds, "--stop-on-stdin"]].concat();
+            all.into_iter().map(String::from).collect::<Vec<_>>()
+        };
+        match self {
+            Order::Cycle { seconds } => start(&["cycle"], seconds),
+            Order::Custom { tests, seconds, validate } => {
+                let mut a = start(&["run", &tests[0]], seconds);
+                if tests.len() > 1 {
+                    a.extend(["--side-load".into(), tests[1..].join(",")]);
+                }
+                if *validate {
+                    a.push("--debug-layer".into());
+                }
+                a
+            }
         }
-        if self.validate {
-            a.push("--debug-layer".into());
-        }
-        if let Some(p) = &self.part_of {
-            a.extend(["--part-of".into(), p.clone()]);
-        }
-        a
+    }
+}
+
+/// A test of a run, as the benchmark announces it: number | tests | title | place
+#[derive(Clone, PartialEq, Debug)]
+pub struct Now {
+    pub number: usize,
+    pub tests: String,
+    /// Empty for a custom run, like the place
+    pub title: String,
+    pub place: String,
+}
+impl Now {
+    pub fn parse(line: &str) -> Option<Now> {
+        let f: Vec<&str> = line.split('|').map(str::trim).collect();
+        let [number, tests, title, place] = f[..] else { return None };
+        Some(Now { number: number.parse().ok()?, tests: tests.into(), title: title.into(), place: place.into() })
+    }
+    fn main_test(&self) -> &str {
+        self.tests.split(" + ").next().unwrap_or_default()
     }
 }
 
@@ -132,19 +164,26 @@ enum Event {
 }
 /// A running benchmark. Dropping it asks the benchmark to stop.
 pub struct Run {
-    test: String,
     stop: Option<ChildStdin>,
     events: Receiver<Event>,
     tail: Option<Tail>,
+    pub now: Option<Now>,
+    pub next: Option<Now>,
+    /// The file that will be in the list of runs
+    pub record: Option<PathBuf>,
+    /// Between two tests
+    pub resting: bool,
+    /// The setup of the test is over, and its time runs.
+    pub measuring: bool,
 }
 /// What happened since the last look.
 #[derive(Default)]
 pub struct News {
     pub lines: Vec<String>,
+    /// Another test began. The samples are only those of the new one.
+    pub new_test: bool,
     pub samples: Vec<Sample>,
     pub phase: Option<String>,
-    /// The setup is over, and the time of the test runs.
-    pub measuring: bool,
     pub exit: Option<Option<i32>>,
 }
 
@@ -159,9 +198,9 @@ fn forward(from: impl Read + Send + 'static, to: Sender<Event>) -> thread::JoinH
 }
 
 impl Run {
-    pub fn start(program: &Path, s: &Settings) -> Result<Run, String> {
+    pub fn start(program: &Path, order: &Order) -> Result<Run, String> {
         let mut child: Child = command(program)
-            .args(s.arguments())
+            .args(order.arguments())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -176,7 +215,7 @@ impl Run {
             readers.into_iter().for_each(|r| drop(r.join()));
             let _ = send.send(Event::Exit(code));
         });
-        Ok(Run { test: s.test.clone(), stop, events, tail: None })
+        Ok(Run { stop, events, tail: None, now: None, next: None, record: None, resting: false, measuring: false })
     }
     /// The benchmark ends its tests and still gives a verdict.
     pub fn stop(&mut self) {
@@ -187,18 +226,10 @@ impl Run {
     }
     pub fn news(&mut self) -> News {
         let mut n = News::default();
-        for e in self.events.try_iter() {
+        while let Ok(e) = self.events.try_recv() {
             match e {
                 Event::Exit(code) => n.exit = Some(code),
-                Event::Line(l) if l == "CLOCK STARTED" => n.measuring = true,
-                Event::Line(l) => match l.strip_prefix("LOG ") {
-                    None => n.lines.push(l),
-                    // Tests that run alongside have logs of their own.
-                    Some(stem) if self.tail.is_none() && is_log_of(stem, &self.test) => {
-                        self.tail = Tail::open(Path::new(&format!("{stem}_telemetry.csv")));
-                    }
-                    Some(_) => {}
-                },
+                Event::Line(l) => self.line(l, &mut n),
             }
         }
         for line in self.tail.as_mut().map(Tail::read).unwrap_or_default().lines() {
@@ -210,6 +241,27 @@ impl Run {
             }
         }
         n
+    }
+    fn line(&mut self, l: String, n: &mut News) {
+        let (word, rest) = l.split_once(' ').unwrap_or((&l, ""));
+        match word {
+            "NOW" if let Some(now) = Now::parse(rest) => {
+                *n = News { lines: std::mem::take(&mut n.lines), new_test: true, ..News::default() };
+                (self.now, self.next, self.tail) = (Some(now), None, None);
+                (self.resting, self.measuring) = (false, false);
+            }
+            "NEXT" if let Some(next) = Now::parse(rest) => self.next = Some(next),
+            "REST" => self.resting = true,
+            "RECORD" => self.record = Some(rest.into()),
+            "CLOCK" => self.measuring = true, // CLOCK STARTED
+            // Tests that run together have logs of their own; the main one counts.
+            "LOG" => {
+                if self.tail.is_none() && self.now.as_ref().is_some_and(|now| is_log_of(rest, now.main_test())) {
+                    self.tail = Tail::open(Path::new(&format!("{rest}_telemetry.csv")));
+                }
+            }
+            _ => n.lines.push(l),
+        }
     }
 }
 fn is_log_of(stem: &str, test: &str) -> bool {
@@ -239,9 +291,25 @@ pub fn verdict(code: Option<i32>) -> (Level, &'static str) {
     }
 }
 
-/// At most two points for each of `columns` slices of time: the lowest and the highest, so that short peaks stay visible.
-pub fn thin(samples: &[Sample], value: usize, span: f32, columns: usize) -> Vec<(f32, f32)> {
-    let column = |s: &Sample| ((s.time / span * columns as f32) as usize).min(columns - 1);
+/// The readings inside a range.
+pub fn within(samples: &[Sample], r: Range) -> &[Sample] {
+    let from = samples.partition_point(|s| s.time < r.from);
+    let to = samples.partition_point(|s| s.time <= r.to);
+    &samples[from..to.max(from)]
+}
+/// The same with the ones just before and after it.
+pub fn with_neighbours(samples: &[Sample], r: Range) -> &[Sample] {
+    let from = samples.partition_point(|s| s.time < r.from).saturating_sub(1);
+    let to = (samples.partition_point(|s| s.time <= r.to) + 1).min(samples.len());
+    &samples[from.min(to)..to]
+}
+/// All readings if they are few. Otherwise at most two points for each of `columns` slices of the range: the lowest and the
+/// highest, so that short peaks stay visible.
+pub fn thin(samples: &[Sample], value: usize, r: Range, columns: usize) -> Vec<(f32, f32)> {
+    if samples.len() <= 2 * columns {
+        return samples.iter().map(|s| (s.time, s.values[value])).collect();
+    }
+    let column = |s: &Sample| (r.place(s.time) * columns as f32).floor() as i32;
     samples
         .chunk_by(|a, b| column(a) == column(b))
         .flat_map(|part| {
@@ -284,9 +352,33 @@ mod tests {
     }
     #[test]
     fn arguments() {
-        let s =
-            Settings { test: "ue".into(), side_load: vec!["vram".into(), "raster".into()], seconds: 60, validate: true, part_of: Some("Round 1".into()) };
-        assert_eq!(s.arguments().join(" "), "run ue --seconds 60 --stop-on-stdin --side-load vram,raster --debug-layer --part-of Round 1");
+        let tests = ["ue", "vram", "edge"].map(String::from).to_vec();
+        let custom = Order::Custom { tests, seconds: 60, validate: true };
+        assert_eq!(custom.arguments().join(" "), "run ue --seconds 60 --stop-on-stdin --side-load vram,edge --debug-layer");
+        assert_eq!(Order::Cycle { seconds: 30 }.arguments().join(" "), "cycle --seconds 30 --stop-on-stdin");
+    }
+    #[test]
+    fn now_and_next() {
+        let (_, events) = channel();
+        let mut r = Run { stop: None, events, tail: None, now: None, next: None, record: None, resting: false, measuring: false };
+        let mut n = News::default();
+        let mut say = |r: &mut Run, l: &str| r.line(l.into(), &mut n);
+        say(&mut r, "NOW 7 | game + vram | Memory | Round 1, step 7 of 7");
+        say(&mut r, "NEXT 8 | clockmax | Bursts | Round 2, step 1 of 7");
+        say(&mut r, "CLOCK STARTED");
+        assert!(r.measuring && !r.resting);
+        assert_eq!(r.now.as_ref().map(|n| (n.number, n.tests.as_str(), n.main_test())), Some((7, "game + vram", "game")));
+        say(&mut r, "REST");
+        assert!(r.resting);
+        assert_eq!(r.next.as_ref().unwrap().tests, "clockmax", "still shown in the rest");
+        say(&mut r, "NOW 8 | clockmax | Bursts | Round 2, step 1 of 7");
+        assert!(!r.resting && !r.measuring && r.next.is_none());
+        say(&mut r, "NOW nonsense");
+        say(&mut r, "other text");
+        assert_eq!(r.now.unwrap().number, 8);
+        assert!(n.new_test && n.lines == ["NOW nonsense", "other text"]);
+        let custom = Now::parse("1 | ue |  | ").unwrap();
+        assert!(custom.title.is_empty() && custom.place.is_empty());
     }
     #[test]
     fn logs_of_similar_names_are_told_apart() {
@@ -310,10 +402,14 @@ mod tests {
         let path = std::env::temp_dir().join(format!("clockmaxxer-gui-cut-{}", std::process::id()));
         // As after a power loss: zeros instead of data, then half a line.
         std::fs::write(&path, b"TimeSec,Phase\n1.0,Calm,3331,1258,99,1180,112,71\n\0\0\0\n2.0,Hit,3000,1258,99,1100,300,7").unwrap();
-        let (samples, phase) = read_samples(&path);
-        assert_eq!((samples.len(), samples[0].time, phase.as_deref()), (1, 1.0, Some("Calm")));
+        let samples = read_samples(&path);
+        assert_eq!((samples.len(), samples[0].time), (1, 1.0));
+        assert_eq!(last_time(&path), Some(1.0));
+        let long: String = (0..2000).map(|i| format!("{i}.5,A,1,2,3,4,5,6\n")).collect();
+        std::fs::write(&path, long + "2000.5,A,1").unwrap();
+        assert_eq!(last_time(&path), Some(1999.5));
         std::fs::remove_file(&path).unwrap();
-        assert!(read_samples(&path).0.is_empty());
+        assert!(read_samples(&path).is_empty() && last_time(&path).is_none());
     }
     #[test]
     fn a_stop_by_the_user_is_not_a_failure() {
@@ -324,11 +420,19 @@ mod tests {
     fn thinning_keeps_peaks_in_order() {
         let mut s: Vec<Sample> = (0..1000).map(|i| sample(i as f32 / 100.0, 1000.0)).collect();
         s[505].values[0] = 3335.0;
-        let t = thin(&s, 0, 10.0, 50);
-        assert!(t.len() <= 100);
+        let all = Range { from: 0.0, to: 10.0 };
+        let t = thin(&s, 0, all, 50);
+        assert!(t.len() <= 102);
         assert!(t.contains(&(5.05, 3335.0)));
         assert!(t.windows(2).all(|w| w[0].0 <= w[1].0));
-        assert!(thin(&[], 0, 10.0, 50).is_empty());
+        assert!(thin(&[], 0, all, 50).is_empty());
+        // Zoomed in, every reading is there.
+        let part = Range { from: 5.0, to: 5.1 };
+        assert_eq!(within(&s, part).len(), 11);
+        assert_eq!(thin(with_neighbours(&s, part), 0, part, 50).len(), 13);
+        let gap = Range { from: 5.001, to: 5.002 };
+        assert!(within(&s, gap).is_empty() && with_neighbours(&s, gap).len() == 2);
+        assert!(with_neighbours(&[], gap).is_empty());
     }
     #[test]
     fn nearest_reading() {

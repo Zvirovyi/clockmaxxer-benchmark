@@ -94,5 +94,26 @@ No run had a hang or a wrong value. The first-version run was ended early by clo
 
 - **The first version made the load far too small.** Its tests sized themselves while the others were already running, so `ue` chose a scale of 0.04. Now each sizes itself alone, and `ue` chose 2.85, about the same as `peak` alone.
 - **Together, the voltage changes about nine times as often as with `peak` alone**, but the highest clock was 114 MHz lower. That fits the higher average power, though the cause was not tested separately.
-- So the two kinds of run stress different things, and cycle mode in the window uses both.
+- So the two kinds of run stress different things, and the cycle uses both.
 - A swing is counted when the voltage reading turns back by at least 50 mV. Faster changes than the sensor shows are missed.
+
+## With and without the window
+
+On 31 December 2026, same Linux system, stock settings: `clockmax` for 30 seconds, **5 runs with the window** showing the run live and **5 from the command line**, taking turns, with 20 seconds between them. Mean of the 5 runs, with the lowest and highest run in brackets, from the whole sensor log:
+
+| | With the window | Without |
+|---|---|---|
+| Average clock | 3182 MHz (3169-3196) | 3174 MHz (3145-3207) |
+| Highest clock | 3335 MHz (3335-3337) | 3336 MHz (3335-3337) |
+| Average power | 96.1 W (92.0-102.5) | 93.0 W (90.7-97.1) |
+| Highest power | 434 W (428-445) | 431 W (429-434) |
+| Average voltage | 1130 mV (1128-1133) | 1129 mV (1122-1137) |
+| Highest voltage | 1187 mV (1182-1191) | 1187 mV (1181-1192) |
+| Highest hotspot | 72 °C (71-73) | 72 °C (71-72) |
+| Load bursts | 156.4 (156-157) | 156.4 (156-158) |
+
+No run had a hang or a wrong value.
+
+- **No difference is larger than the spread between runs.** With 5 runs each, a small one, such as a few watts, could still be hidden.
+- The window's own drawing used 0.03-0.04% of the GPU's time. The work of the desktop to show it is not in that figure.
+- Only `clockmax` was compared. It leaves the GPU idle between bursts, so this says nothing about how smooth the window is during heavy tests.

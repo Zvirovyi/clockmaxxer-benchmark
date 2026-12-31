@@ -1,14 +1,15 @@
-//! A scrollbar that can be dragged. gpui scrolls with the wheel, but draws no bar.
+//! A scrollbar over the content that can be dragged: thin, and wider under the mouse. gpui scrolls with the wheel, but draws no
+//! bar.
 use crate::Gui;
-use crate::color::*;
-use gpui::{Bounds, Context, MouseButton, MouseDownEvent, Pixels, ScrollHandle, Window, canvas, div, fill, point, prelude::*, px, rgb, size};
+use crate::theme::Theme;
+use gpui::{Bounds, Context, Div, MouseButton, MouseDownEvent, Pixels, ScrollHandle, Stateful, Window, canvas, div, fill, point, prelude::*, px, size};
 
 /// Start and length of the thumb, for a track as long as the visible part. None = everything is visible.
 fn thumb(visible: f32, hidden: f32, scrolled: f32) -> Option<(f32, f32)> {
     if visible <= 0.0 || hidden < 1.0 {
         return None;
     }
-    let length = (visible * visible / (visible + hidden)).clamp(24f32.min(visible), visible);
+    let length = (visible * visible / (visible + hidden)).clamp(40f32.min(visible), visible);
     Some(((visible - length) * (scrolled / hidden).clamp(0.0, 1.0), length))
 }
 /// How far to scroll for a thumb that starts at `start`.
@@ -34,14 +35,17 @@ impl Drag {
 }
 
 /// Goes over the right edge of the scrolled area, inside a parent with `relative`.
-pub fn bar(handle: &ScrollHandle, cx: &mut Context<Gui>) -> impl IntoElement + use<> {
+pub fn bar(id: &'static str, handle: &ScrollHandle, t: &Theme, cx: &mut Context<Gui>) -> Stateful<Div> {
+    let (rest, active) = (t.tint(0.25), t.tint(0.45));
     let (shown, grabbed) = (handle.clone(), handle.clone());
     div()
+        .id(id)
+        .on_hover(cx.listener(|_, _, _, cx| cx.notify()))
         .absolute()
         .top_0()
+        .bottom_0()
         .right_0()
-        .h_full()
-        .w(px(10.))
+        .w(px(12.))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |g, e: &MouseDownEvent, _, cx| {
@@ -63,9 +67,11 @@ pub fn bar(handle: &ScrollHandle, cx: &mut Context<Gui>) -> impl IntoElement + u
                 move |b: Bounds<Pixels>, _, window: &mut Window, _| {
                     let (visible, hidden, at) = state(&shown);
                     if let Some((start, length)) = thumb(visible, hidden, at) {
-                        let origin = point(b.left() + px(2.), b.top() + px(start));
-                        let thumb = Bounds { origin, size: size(px(6.), px(length)) };
-                        window.paint_quad(fill(thumb, rgb(AXIS)).corner_radii(px(3.)));
+                        let hovered = b.contains(&window.mouse_position());
+                        let (wide, color) = if hovered { (8.0, active) } else { (3.0, rest) };
+                        let origin = point(b.right() - px(wide + 2.0), b.top() + px(start));
+                        let thumb = Bounds { origin, size: size(px(wide), px(length)) };
+                        window.paint_quad(fill(thumb, color).corner_radii(px(wide / 2.0)));
                     }
                 },
             )
@@ -82,7 +88,7 @@ mod tests {
         assert_eq!(thumb(100.0, 0.0, 0.0), None);
         assert_eq!(thumb(100.0, 100.0, 0.0), Some((0.0, 50.0)));
         assert_eq!(thumb(100.0, 100.0, 100.0), Some((50.0, 50.0)));
-        assert_eq!(thumb(100.0, 99900.0, 0.0).unwrap().1, 24.0, "never too small to grab");
+        assert_eq!(thumb(100.0, 99900.0, 0.0).unwrap().1, 40.0, "never too small to grab");
     }
     #[test]
     fn dragging_reaches_both_ends() {

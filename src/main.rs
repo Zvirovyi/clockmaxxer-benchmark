@@ -6,6 +6,7 @@ mod gpu;
 mod host;
 mod launcher;
 mod meter;
+mod plan;
 mod platform;
 mod record;
 mod rng;
@@ -30,6 +31,20 @@ struct Cli {
 enum Commands {
     /// Run a test; see `list` for the names
     Run(RunArgs),
+    /// Run a fixed list of tests again and again, until it is stopped or a test fails
+    Cycle {
+        /// Length of each test, 5 to 180
+        #[arg(short, long, default_value_t = 60.0)]
+        seconds: f64,
+        /// Folder for reports, frame times and sensor logs [default: logs in the repository]
+        #[arg(long)]
+        logs: Option<PathBuf>,
+        /// Start even if a game is running
+        #[arg(long)]
+        force: bool,
+        #[arg(long, hide = true)]
+        stop_on_stdin: bool,
+    },
     /// List the tests
     List,
     /// List GPU hangs the system recorded in the last 24 hours
@@ -101,9 +116,6 @@ struct RunArgs {
     /// End early, with a verdict, when standard input closes. Used by the GUI
     #[arg(long, hide = true)]
     stop_on_stdin: bool,
-    /// What this run is part of, for the list of past runs. Used by the GUI
-    #[arg(long, hide = true)]
-    part_of: Option<String>,
     /// Windows: hardware video encode and decode
     #[arg(long)]
     video: bool,
@@ -118,16 +130,24 @@ struct RunArgs {
 fn main() {
     let code = match Cli::parse().command {
         Commands::Run(a) => launcher::run(&launcher::Options {
-            test: a.test,
+            plan: plan::Plan::Custom([vec![a.test], a.side_load].concat()),
             seconds: a.seconds,
-            side_load: a.side_load,
             logs: a.logs,
             validate: a.debug_layer,
             inject_fault: a.inject_fault,
             force: a.force,
             stop_on_stdin: a.stop_on_stdin,
-            part_of: a.part_of,
             extras: launcher::Extras { video: a.video, capture: a.capture, second_screen: a.second_screen },
+        }),
+        Commands::Cycle { seconds, logs, force, stop_on_stdin } => launcher::run(&launcher::Options {
+            plan: plan::Plan::Cycle,
+            seconds,
+            logs,
+            validate: false,
+            inject_fault: false,
+            force,
+            stop_on_stdin,
+            extras: launcher::Extras::default(),
         }),
         Commands::List => {
             tests::TESTS.iter().for_each(|t| println!("{:<11} {}", t.name, t.about));
